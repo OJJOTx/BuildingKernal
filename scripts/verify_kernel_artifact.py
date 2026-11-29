@@ -160,6 +160,11 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
         for sym in ("CONFIG_FUSE_FS", "CONFIG_SECURITYFS"):
             if cfg.get(sym) != "y":
                 errors.append(f"{sym}={cfg.get(sym)!r} (expected 'y' on lineage-24.0)")
+        if cfg.get("CONFIG_FUSE_BPF", "n") != "n":
+            errors.append(
+                f"CONFIG_FUSE_BPF={cfg.get('CONFIG_FUSE_BPF')!r} "
+                "(expected unset/'n' so FUSE_PASSTHROUGH runs natively without 4.19 fuse-bpf EACCES)"
+            )
     else:
         if cfg.get("CONFIG_SDCARD_FS") != "y":
             errors.append(f"CONFIG_SDCARD_FS={cfg.get('CONFIG_SDCARD_FS')!r} (expected 'y')")
