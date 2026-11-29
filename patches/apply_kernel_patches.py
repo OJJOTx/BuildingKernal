@@ -847,6 +847,24 @@ def _patch_adsp_excep_bounds(kernel_dir: Path) -> None:
     print(f"[PATCH] Fixed OOB string reads in {excep}")
 
 
+def _patch_419_disable_fuse_bpf_select(kernel_dir: Path) -> None:
+    """Remove forced 'select FUSE_BPF' from ANDROID_DEFAULT_SETTING in MediaTek Kconfig.default
+    so '# CONFIG_FUSE_BPF is not set' takes effect and built-in FUSE_PASSTHROUGH runs natively."""
+    kcfg = kernel_dir / "drivers/misc/mediatek/Kconfig.default"
+    if not kcfg.is_file():
+        raise FileNotFoundError(f"Expected Kconfig.default missing: {kcfg}")
+    txt = kcfg.read_text(encoding="utf-8")
+    target = "\tselect FUSE_FS\n\tselect FUSE_BPF\n"
+    replacement = "\tselect FUSE_FS\n"
+    if target in txt:
+        kcfg.write_text(txt.replace(target, replacement, 1), encoding="utf-8")
+        print(f"[PATCH] Removed forced 'select FUSE_BPF' in {kcfg}")
+    elif "\tselect FUSE_BPF" in txt:
+        raise RuntimeError(f"Unexpected 'select FUSE_BPF' context in {kcfg}")
+    else:
+        print(f"[PATCH] 'select FUSE_BPF' already absent in {kcfg}")
+
+
 def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) -> None:
     if track not in VALID_TRACKS:
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
@@ -862,6 +880,7 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
         if track == "4.19-r25p0":
             _patch_419_mali_r25p0(kernel_dir)
         elif track == "4.19-r32p1-hos4":
+            _patch_419_disable_fuse_bpf_select(kernel_dir)
             _patch_bpfload_uname_spoof(kernel_dir, kver_str="5.10.239-perf")
     elif track == "4.14-r25p0" and enable_414_spoof:
         _patch_bpfload_uname_spoof(kernel_dir, kver_str="4.19.325-perf")
