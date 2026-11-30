@@ -180,10 +180,10 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
             errors.append(f"CONFIG_SCHED_TUNE={cfg.get('CONFIG_SCHED_TUNE')!r} (expected 'y')")
 
     if meta.get("is_ksun"):
-        for sym in ("CONFIG_KSU", "CONFIG_KSU_SYSCALL_TABLE_HOOK", "CONFIG_KALLSYMS_ALL", "CONFIG_TMPFS_XATTR"):
+        for sym in ("CONFIG_KSU", "CONFIG_KSU_MANUAL_HOOK", "CONFIG_TMPFS_XATTR"):
             if cfg.get(sym) != "y":
                 errors.append(f"{sym}={cfg.get(sym)!r} (expected 'y' for KernelSU-Next track)")
-        for sym in ("CONFIG_KSU_DEBUG", "CONFIG_KSU_KPROBES_HOOK"):
+        for sym in ("CONFIG_KSU_DEBUG", "CONFIG_KSU_KPROBES_HOOK", "CONFIG_KSU_SYSCALL_TABLE_HOOK", "CONFIG_KALLSYMS_ALL"):
             if cfg.get(sym, "n") != "n":
                 errors.append(f"{sym}={cfg.get(sym)!r} (expected unset/'n' for KernelSU-Next track)")
 
@@ -237,10 +237,10 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
     if track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun") and b"5.10.239-perf" not in raw_image:
         errors.append(f"Compiled {track} Image missing targeted 5.10.239-perf NetBpfLoad override")
     if meta.get("is_ksun"):
-        if b"sth: sys_call_table=" not in raw_image:
-            errors.append("Compiled KSUN Image missing 'sth: sys_call_table=' marker from syscall_table_hook.o")
-        if b"KernelSU" not in raw_image and b"ksud" not in raw_image:
-            errors.append("Compiled KSUN Image missing KernelSU/ksud binary marker")
+        if b"welcome to KernelSU version " not in raw_image:
+            errors.append("Compiled KSUN Image missing 'welcome to KernelSU version ' marker")
+        if b"sys_reboot: ksu_set_manager_appid" not in raw_image:
+            errors.append("Compiled KSUN Image missing 'sys_reboot: ksu_set_manager_appid' marker")
 
     m = re.search(rb"Linux version ([^\x00\r\n]+)", raw_image)
     if not m:

@@ -948,6 +948,199 @@ def _patch_419_ksun_backports(kernel_dir: Path) -> None:
         print(f"[PATCH] Pre-added seccomp.filter_count in {sec_h}")
 
 
+def _patch_419_ksun_manual_hooks(kernel_dir: Path) -> None:
+    """Inject all 6 KernelSU-Next legacy manual hooks into 4.19 kernel sources."""
+    def _apply_once(rel_path: str, replacements: list[tuple[str, str]], marker: str) -> None:
+        fpath = kernel_dir / rel_path
+        if not fpath.is_file():
+            raise FileNotFoundError(f"Expected kernel file missing: {fpath}")
+        txt = fpath.read_text(encoding="utf-8")
+        if marker in txt:
+            print(f"[PATCH] KSUN manual hook already present in {fpath}")
+            return
+        for target, repl in replacements:
+            cnt = txt.count(target)
+            if cnt != 1:
+                raise RuntimeError(f"Expected 1 occurrence of anchor in {fpath}, found {cnt}: {target[:80]!r}")
+            txt = txt.replace(target, repl, 1)
+        fpath.write_text(txt, encoding="utf-8")
+        print(f"[PATCH] Added KSUN manual hook(s) to {fpath}")
+
+    # 1. kernel/reboot.c (sys_reboot supercall bridge for Manager & ksud)
+    _apply_once(
+        "kernel/reboot.c",
+        [
+            (
+                "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n"
+                "#endif\n"
+                "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,",
+            ),
+            (
+                "\t/* We only trust the superuser with rebooting the system. */",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+                "#endif\n"
+                "\t/* We only trust the superuser with rebooting the system. */",
+            ),
+        ],
+        "ksu_handle_sys_reboot(",
+    )
+
+    # 2. fs/exec.c (__do_execve_file)
+    _apply_once(
+        "fs/exec.c",
+        [
+            (
+                "static int __do_execve_file(int fd, struct filename *filename,",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern bool ksu_execveat_hook __read_mostly;\n"
+                "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+                "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+                "#endif\n"
+                "static int __do_execve_file(int fd, struct filename *filename,",
+            ),
+            (
+                "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n",
+                "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n\n"
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tif (unlikely(ksu_execveat_hook))\n"
+                "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
+                "\telse\n"
+                "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+                "#endif\n",
+            ),
+        ],
+        "ksu_handle_execveat(",
+    )
+
+    # 3. fs/open.c (do_faccessat)
+    _apply_once(
+        "fs/open.c",
+        [
+            (
+                "long do_faccessat(int dfd, const char __user *filename, int mode)",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n"
+                "#endif\n"
+                "long do_faccessat(int dfd, const char __user *filename, int mode)",
+            ),
+            (
+                "\tif (mode & ~S_IRWXO)\t/* where's F_OK, X_OK, W_OK, R_OK? */",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
+                "#endif\n"
+                "\tif (mode & ~S_IRWXO)\t/* where's F_OK, X_OK, W_OK, R_OK? */",
+            ),
+        ],
+        "ksu_handle_faccessat(",
+    )
+
+    # 4. fs/stat.c (vfs_statx + newfstat + fstat64)
+    _apply_once(
+        "fs/stat.c",
+        [
+            (
+                "int vfs_statx(int dfd, const char __user *filename, int flags,",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern bool ksu_init_rc_hook __read_mostly;\n"
+                "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+                "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);\n"
+                "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
+                "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);\n"
+                "#endif\n"
+                "#endif\n"
+                "int vfs_statx(int dfd, const char __user *filename, int flags,",
+            ),
+            (
+                "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tksu_handle_stat(&dfd, &filename, &flags);\n"
+                "#endif\n"
+                "\tif ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |",
+            ),
+            (
+                "\tif (!error)\n\t\terror = cp_new_stat(&stat, statbuf);\n",
+                "\tif (!error)\n\t\terror = cp_new_stat(&stat, statbuf);\n"
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tif (unlikely(ksu_init_rc_hook) && !error)\n"
+                "\t\tksu_handle_newfstat_ret(&fd, &statbuf);\n"
+                "#endif\n",
+            ),
+            (
+                "SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)\n"
+                "{\n"
+                "\tstruct kstat stat;\n"
+                "\tint error = vfs_fstat(fd, &stat);\n\n"
+                "\tif (!error)\n"
+                "\t\terror = cp_new_stat64(&stat, statbuf);\n",
+                "SYSCALL_DEFINE2(fstat64, unsigned long, fd, struct stat64 __user *, statbuf)\n"
+                "{\n"
+                "\tstruct kstat stat;\n"
+                "\tint error = vfs_fstat(fd, &stat);\n\n"
+                "\tif (!error)\n"
+                "\t\terror = cp_new_stat64(&stat, statbuf);\n"
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)\n"
+                "\tif (unlikely(ksu_init_rc_hook) && !error)\n"
+                "\t\tksu_handle_fstat64_ret(&fd, &statbuf);\n"
+                "#endif\n"
+                "#endif\n",
+            ),
+        ],
+        "ksu_handle_stat(",
+    )
+
+    # 5. fs/read_write.c (vfs_read for init.rc proxy)
+    _apply_once(
+        "fs/read_write.c",
+        [
+            (
+                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern bool ksu_init_rc_hook __read_mostly;\n"
+                "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n"
+                "#endif\n"
+                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+            ),
+            (
+                "\tif (!(file->f_mode & FMODE_READ))",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tif (unlikely(ksu_init_rc_hook))\n"
+                "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+                "#endif\n"
+                "\tif (!(file->f_mode & FMODE_READ))",
+            ),
+        ],
+        "ksu_handle_vfs_read(",
+    )
+
+    # 6. drivers/input/input.c (input_event for safe mode volume-down)
+    _apply_once(
+        "drivers/input/input.c",
+        [
+            (
+                "void input_event(struct input_dev *dev,",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "extern bool ksu_input_hook __read_mostly;\n"
+                "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
+                "#endif\n"
+                "void input_event(struct input_dev *dev,",
+            ),
+            (
+                "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
+                "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
+                "\tif (unlikely(ksu_input_hook))\n"
+                "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+                "#endif\n"
+                "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
+            ),
+        ],
+        "ksu_handle_input_handle_event(",
+    )
+
+
 def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) -> None:
     if track not in VALID_TRACKS:
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
@@ -967,6 +1160,7 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
             _patch_bpfload_uname_spoof(kernel_dir, kver_str="5.10.239-perf")
             if track == "4.19-r32p1-hos4-ksun":
                 _patch_419_ksun_backports(kernel_dir)
+                _patch_419_ksun_manual_hooks(kernel_dir)
     elif track == "4.14-r25p0" and enable_414_spoof:
         _patch_bpfload_uname_spoof(kernel_dir, kver_str="4.19.325-perf")
 

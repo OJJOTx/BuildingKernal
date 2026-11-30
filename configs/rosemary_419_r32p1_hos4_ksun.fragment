@@ -1,18 +1,17 @@
 # Track 5 (Rooted Banking-Safe for TFFMIXM 4.19 BSP + Global HyperOS 4 Android 17):
 # LineageOS 24.0 (Linux 4.19.325 + Linux 5.10 eBPF backport) + Mali Valhall r32p1
-# + KernelSU-Next (legacy, ARM64 sys_call_table hook) matching V14.0.17.0.TFFMIXM.
+# + KernelSU-Next (legacy, CONFIG_KSU_MANUAL_HOOK=y) matching V14.0.17.0.TFFMIXM.
 
 CONFIG_LOCALVERSION="-perf"
 # CONFIG_LOCALVERSION_AUTO is not set
 
 # Disable LTO / CFI / SCS & debug bloat so Image.gz stays < 15 MiB LK zImage cap
 # and retains 100% ABI parity with TFFMIXM out-of-tree Mali r32p1 / Microtrust TEEI.
-# CONFIG_KALLSYMS_ALL=y is required so KernelSU-Next syscall_table_hook resolves sys_call_table.
 # CONFIG_LTO_CLANG is not set
 # CONFIG_CFI_CLANG is not set
 # CONFIG_SHADOW_CALL_STACK is not set
 # CONFIG_IKHEADERS is not set
-CONFIG_KALLSYMS_ALL=y
+# CONFIG_KALLSYMS_ALL is not set
 # CONFIG_DEBUG_INFO is not set
 # CONFIG_KFENCE is not set
 # CONFIG_PANIC_ON_OOPS is not set
@@ -88,10 +87,10 @@ CONFIG_SECURITY_SELINUX=y
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
 
-# KernelSU-Next (legacy, ARM64 sys_call_table hook — no kprobes, no manual hooks)
+# KernelSU-Next (legacy, manual hooks — covers sys_reboot supercall, execve, faccessat, stat, vfs_read, input)
 CONFIG_TMPFS_XATTR=y
 CONFIG_KSU=y
 # CONFIG_KSU_DEBUG is not set
-# CONFIG_KSU_MANUAL_HOOK is not set
+CONFIG_KSU_MANUAL_HOOK=y
 # CONFIG_KSU_KPROBES_HOOK is not set
-CONFIG_KSU_SYSCALL_TABLE_HOOK=y
+# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set
