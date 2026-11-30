@@ -40,6 +40,14 @@ EXPECTED_TRACK_META = {
         "gpu_version": '"mali valhall r32p1"',
         "mali_compat": "arm,mali-valhall",
         "is_419": True,
+        "is_ksun": False,
+    },
+    "4.19-r32p1-hos4-ksun": {
+        "kver_prefix": "4.19.",
+        "gpu_version": '"mali valhall r32p1"',
+        "mali_compat": "arm,mali-valhall",
+        "is_419": True,
+        "is_ksun": True,
     },
     "4.14-r25p0": {
         "kver_prefix": "4.14.",
@@ -156,7 +164,7 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
     for sym in REQUIRED_Y_SYMBOLS:
         if cfg.get(sym) != "y":
             errors.append(f"{sym}={cfg.get(sym)!r} (expected 'y')")
-    if track == "4.19-r32p1-hos4":
+    if track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
         for sym in ("CONFIG_FUSE_FS", "CONFIG_SECURITYFS"):
             if cfg.get(sym) != "y":
                 errors.append(f"{sym}={cfg.get(sym)!r} (expected 'y' on lineage-24.0)")
@@ -170,6 +178,14 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
             errors.append(f"CONFIG_SDCARD_FS={cfg.get('CONFIG_SDCARD_FS')!r} (expected 'y')")
         if meta["is_419"] and cfg.get("CONFIG_SCHED_TUNE") != "y":
             errors.append(f"CONFIG_SCHED_TUNE={cfg.get('CONFIG_SCHED_TUNE')!r} (expected 'y')")
+
+    if meta.get("is_ksun"):
+        for sym in ("CONFIG_KSU", "CONFIG_KSU_SYSCALL_TABLE_HOOK", "CONFIG_KALLSYMS_ALL", "CONFIG_TMPFS_XATTR"):
+            if cfg.get(sym) != "y":
+                errors.append(f"{sym}={cfg.get(sym)!r} (expected 'y' for KernelSU-Next track)")
+        for sym in ("CONFIG_KSU_DEBUG", "CONFIG_KSU_KPROBES_HOOK"):
+            if cfg.get(sym, "n") != "n":
+                errors.append(f"{sym}={cfg.get(sym)!r} (expected unset/'n' for KernelSU-Next track)")
 
     if meta["is_419"]:
         for sym in REQUIRED_419_Y_SYMBOLS:
@@ -185,7 +201,7 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
                     f"CONFIG_MICROTRUST_DYNAMIC_CORE={cfg.get('CONFIG_MICROTRUST_DYNAMIC_CORE')!r} "
                     "(expected 'n' for stock TKLMIXM tee1 Soter_20220831 compatibility)"
                 )
-        elif track in ("4.19-r32p1", "4.19-r32p1-hos4"):
+        elif track in ("4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
             if cfg.get("CONFIG_MTK_AUDIODSP_LEGACY", "n") != "n":
                 errors.append(
                     f"CONFIG_MTK_AUDIODSP_LEGACY={cfg.get('CONFIG_MTK_AUDIODSP_LEGACY')!r} "
@@ -218,8 +234,13 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
         errors.append("Compiled 4.19 Image missing 'ufs_mtk: renamed to bootdevice' patch in ufs-mediatek.c")
     if meta["is_419"] and b"stub device registered (maj" not in raw_image:
         errors.append("Compiled 4.19 Image missing '/dev/iorap_dev' stub driver (drivers/misc/iorap_dev.c)")
-    if track == "4.19-r32p1-hos4" and b"5.10.239-perf" not in raw_image:
-        errors.append("Compiled 4.19-r32p1-hos4 Image missing targeted 5.10.239-perf NetBpfLoad override")
+    if track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun") and b"5.10.239-perf" not in raw_image:
+        errors.append(f"Compiled {track} Image missing targeted 5.10.239-perf NetBpfLoad override")
+    if meta.get("is_ksun"):
+        if b"sth: sys_call_table=" not in raw_image:
+            errors.append("Compiled KSUN Image missing 'sth: sys_call_table=' marker from syscall_table_hook.o")
+        if b"KernelSU" not in raw_image and b"ksud" not in raw_image:
+            errors.append("Compiled KSUN Image missing KernelSU/ksud binary marker")
 
     m = re.search(rb"Linux version ([^\x00\r\n]+)", raw_image)
     if not m:

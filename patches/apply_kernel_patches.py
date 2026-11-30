@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-VALID_TRACKS = ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.14-r25p0")
+VALID_TRACKS = ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun", "4.14-r25p0")
 
 
 def _clean_version_markers(kernel_dir: Path) -> None:
@@ -870,7 +870,7 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
     _clean_version_markers(kernel_dir)
     _patch_adsp_excep_bounds(kernel_dir)
-    if track in ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4"):
+    if track in ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
         _patch_419_ufs_bootdevice_rename(kernel_dir)
         _patch_419_mt6785_dts_rosemary_compat(kernel_dir)
         _patch_419_cameraisp_owe(kernel_dir)
@@ -879,7 +879,7 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
         _patch_419_kallsyms_namebuf_compat(kernel_dir)
         if track == "4.19-r25p0":
             _patch_419_mali_r25p0(kernel_dir)
-        elif track == "4.19-r32p1-hos4":
+        elif track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
             _patch_419_disable_fuse_bpf_select(kernel_dir)
             _patch_bpfload_uname_spoof(kernel_dir, kver_str="5.10.239-perf")
     elif track == "4.14-r25p0" and enable_414_spoof:

@@ -14,9 +14,10 @@ on:
       track:
         description: "Kernel + Mali GPU track"
         required: true
-        default: "4.19-r32p1-hos4"
+        default: "4.19-r32p1-hos4-ksun"
         type: choice
         options:
+          - 4.19-r32p1-hos4-ksun
           - 4.19-r32p1-hos4
           - 4.19-r32p1
           - 4.19-r25p0
@@ -36,7 +37,7 @@ on:
         type: boolean
 
 env:
-  TRACK: ${{ inputs.track || '4.19-r32p1-hos4' }}
+  TRACK: ${{ inputs.track || '4.19-r32p1-hos4-ksun' }}
   CLANG_VERSION: ${{ inputs.clang_version || 'r487747c' }}
   ENABLE_414_SPOOF: ${{ inputs.enable_414_bpfload_uname_spoof || 'false' }}
 
@@ -94,18 +95,27 @@ jobs:
             4.19-r25p0)
               echo "branch=lineage-23.2" >> "$GITHUB_OUTPUT"
               echo "fragment=configs/rosemary_419_r25p0.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=false" >> "$GITHUB_OUTPUT"
               ;;
             4.19-r32p1-hos4)
               echo "branch=lineage-24.0" >> "$GITHUB_OUTPUT"
               echo "fragment=configs/rosemary_419_r32p1_hos4.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=false" >> "$GITHUB_OUTPUT"
+              ;;
+            4.19-r32p1-hos4-ksun)
+              echo "branch=lineage-24.0" >> "$GITHUB_OUTPUT"
+              echo "fragment=configs/rosemary_419_r32p1_hos4_ksun.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=true" >> "$GITHUB_OUTPUT"
               ;;
             4.19-r32p1)
               echo "branch=lineage-23.2" >> "$GITHUB_OUTPUT"
               echo "fragment=configs/rosemary_419_r32p1.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=false" >> "$GITHUB_OUTPUT"
               ;;
             4.14-r25p0)
               echo "branch=lineage-22.2" >> "$GITHUB_OUTPUT"
               echo "fragment=configs/rosemary_414_r25p0.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=false" >> "$GITHUB_OUTPUT"
               ;;
             *)
               echo "Unknown track: ${{ env.TRACK }}" >&2
@@ -132,6 +142,27 @@ jobs:
             --kernel-dir kernel-src \
             --track "${{ env.TRACK }}" \
             $EXTRA_ARGS
+
+      - name: Integrate KernelSU-Next (legacy)
+        if: steps.track-vars.outputs.enable_ksun == 'true'
+        run: |
+          git clone --single-branch --branch legacy \
+            https://github.com/KernelSU-Next/KernelSU-Next.git kernel-src/KernelSU-Next
+          ln -sfn ../KernelSU-Next/kernel kernel-src/drivers/kernelsu
+          if ! grep -q "kernelsu" kernel-src/drivers/Makefile; then
+            printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> kernel-src/drivers/Makefile
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          kc = Path("kernel-src/drivers/Kconfig")
+          lines = kc.read_text(encoding="utf-8").splitlines(keepends=True)
+          if not any("drivers/kernelsu/Kconfig" in ln for ln in lines):
+              end_idxs = [i for i, ln in enumerate(lines) if ln.strip() == "endmenu"]
+              if not end_idxs:
+                  raise RuntimeError("No endmenu found in drivers/Kconfig")
+              lines.insert(end_idxs[-1], 'source "drivers/kernelsu/Kconfig"\n')
+              kc.write_text("".join(lines), encoding="utf-8")
+          PY
 
       - name: Configure and compile Image.gz and dtbs
         id: compile
@@ -191,6 +222,9 @@ jobs:
             echo "clang=${{ env.CLANG_VERSION }}"
             echo "kernel_release=${KERNEL_RELEASE}"
             echo "upstream_commit=$(git -C kernel-src rev-parse HEAD)"
+            if [ "${{ steps.track-vars.outputs.enable_ksun }}" = "true" ]; then
+              echo "ksun_commit=$(git -C kernel-src/KernelSU-Next rev-parse HEAD)"
+            fi
             echo "build_time_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > dist/BUILD_INFO.txt
 
