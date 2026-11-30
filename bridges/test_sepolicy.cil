@@ -22,9 +22,9 @@
 (sid security)
 (sid unlabeled)
 (sidorder (kernel security unlabeled))
-(sidcontext kernel (u r systemlow systemlow))
-(sidcontext security (u object_r systemlow systemlow))
-(sidcontext unlabeled (u object_r systemlow systemlow))
+(sidcontext kernel (u r init low_high))
+(sidcontext security (u object_r binder_device low_high))
+(sidcontext unlabeled (u object_r binder_device low_high))
 
 (class process (fork transition sigchld sigkill sigstop signull signal ptrace getsched setsched getsession getpgid setpgid getcap setcap share getattr setexec setfscreate noatsecure siginh setrlimit rlimitinh dyntransition setcurrent execmem execstack execheap setkeycreate setsockcreate getrlimit))
 (class file (ioctl read write create getattr setattr lock relabelfrom relabelto append map unlink link rename execute quotaon mounton audit_access open execmod watch watch_mount watch_sb watch_with_perm watch_reads entrypoint))
