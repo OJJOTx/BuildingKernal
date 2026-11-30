@@ -162,6 +162,23 @@ jobs:
                   raise RuntimeError("No endmenu found in drivers/Kconfig")
               lines.insert(end_idxs[-1], 'source "drivers/kernelsu/Kconfig"\n')
               kc.write_text("".join(lines), encoding="utf-8")
+
+          ua = Path("kernel-src/include/linux/uaccess.h").read_text(encoding="utf-8")
+          if "copy_to_kernel_nofault(" in ua:
+              pm = Path("kernel-src/KernelSU-Next/kernel/hook/patch_memory.c")
+              pm_txt = pm.read_text(encoding="utf-8")
+              old = (
+                  "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)\n"
+                  "#define copy_to_kernel_nofault(dst, src, size)                                 \\\n"
+                  "\tprobe_kernel_write((dst), (src), (size))\n"
+                  "#endif"
+              )
+              if old in pm_txt:
+                  pm.write_text(
+                      pm_txt.replace(old, "/* copy_to_kernel_nofault backported in uaccess.h */", 1),
+                      encoding="utf-8",
+                  )
+                  print("[PATCH] Disabled redundant copy_to_kernel_nofault macro in patch_memory.c")
           PY
 
       - name: Configure and compile Image.gz and dtbs
