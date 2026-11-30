@@ -72,9 +72,11 @@ jobs:
               "$CXX" $FLAGS "bridges/${src}.cpp" -o "dist/${src}" $LIBS
               "$STRIP" --strip-unneeded "dist/${src}"
 
-              "$READELF" -h "dist/${src}" | grep -q "AArch64"
-              "$READELF" -h "dist/${src}" | grep -q "DYN"
-              "$READELF" -l "dist/${src}" | grep -q "/system/bin/linker64"
+              ehdr=$("$READELF" -h "dist/${src}")
+              phdr=$("$READELF" -l "dist/${src}")
+              grep -q "AArch64" <<< "$ehdr"
+              grep -q "DYN" <<< "$ehdr"
+              grep -q "/system/bin/linker64" <<< "$phdr"
 
               needed=$("$READELF" -d "dist/${src}" | grep "(NEEDED)" || true)
               echo "$needed"
