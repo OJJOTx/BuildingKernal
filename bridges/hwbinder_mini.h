@@ -578,6 +578,11 @@ public:
         while (!got_terminal) {
             if (::ioctl(fd_, BINDER_WRITE_READ, &bwr) < 0) {
                 if (errno == EINTR) continue;
+#ifdef __ANDROID__
+                __android_log_print(ANDROID_LOG_WARN, "rosemary_hwbinder",
+                                    "transactSync(handle=%u, code=%u) ioctl err=%d (%s)",
+                                    handle, code, errno, strerror(errno));
+#endif
                 break;
             }
             size_t off = 0;
@@ -595,6 +600,12 @@ public:
                         break;
                     case BR_DEAD_REPLY:
                     case BR_FAILED_REPLY:
+#ifdef __ANDROID__
+                        __android_log_print(ANDROID_LOG_WARN, "rosemary_hwbinder",
+                                            "transactSync(handle=%u, code=%u) %s",
+                                            handle, code,
+                                            cmd == BR_DEAD_REPLY ? "BR_DEAD_REPLY" : "BR_FAILED_REPLY");
+#endif
                         if (out_dead && cmd == BR_DEAD_REPLY) *out_dead = true;
                         got_terminal = true;
                         ok = false;
@@ -644,9 +655,10 @@ public:
         req.writeHidlString(fqName);
         req.writeHidlString(instance);
         struct GetCtx {
+            HwBinderTransport* self = nullptr;
             bool found = false;
             uint32_t handle = 0;
-        } ctx;
+        } ctx{this, false, 0};
         auto cb = [](void* p, const uint8_t* data, size_t sz, const binder_size_t* offs, size_t off_sz) {
             auto* c = static_cast<GetCtx*>(p);
             HidlReader rd(data, sz, offs, off_sz);
@@ -654,6 +666,9 @@ public:
             bool is_handle = false;
             uint32_t h = 0;
             if (rd.readInt32(&status) && status == 0 && rd.readBinderHandle(&h, &is_handle) && is_handle) {
+                // Must acquire handle refs BEFORE transactSync() issues BC_FREE_BUFFER;
+                // otherwise kernel binder_transaction_buffer_release() drops the handle immediately.
+                c->self->incRefs(h);
                 c->found = true;
                 c->handle = h;
             }
@@ -661,7 +676,6 @@ public:
         if (!transactSync(0, HWSM_GET_TRANSACTION, req, false, &ctx, cb) || !ctx.found) {
             return false;
         }
-        incRefs(ctx.handle);
         *out_handle = ctx.handle;
         return true;
     }

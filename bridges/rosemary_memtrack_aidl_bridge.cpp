@@ -157,6 +157,8 @@ binder_status_t handleGetMemory(MtBridgeState* st, const AParcel* in, AParcel* o
         if (dead) dropHidlMtHandleLocked(st);
         pthread_mutex_unlock(&st->mu);
         if (tx_ok && rep.parsed) break;
+        ALOGW("getMemory(pid=%d, type=%d) attempt=%d handle=%u tx_ok=%d dead=%d parsed=%d retval=%d",
+              pid, type, attempt, handle, tx_ok ? 1 : 0, dead ? 1 : 0, rep.parsed ? 1 : 0, rep.retval);
         if (!dead) break;
     }
 

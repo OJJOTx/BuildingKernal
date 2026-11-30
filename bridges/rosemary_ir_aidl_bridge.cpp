@@ -145,6 +145,8 @@ binder_status_t handleGetCarrierFreqs(IrBridgeState* st, AParcel* out) {
         if (dead) dropHidlIrHandleLocked(st);
         pthread_mutex_unlock(&st->mu);
         if (tx_ok && rep.parsed) break;
+        ALOGW("getCarrierFreqs attempt=%d handle=%u tx_ok=%d dead=%d parsed=%d hw_ok=%d",
+              attempt, handle, tx_ok ? 1 : 0, dead ? 1 : 0, rep.parsed ? 1 : 0, rep.hw_ok ? 1 : 0);
         if (!dead) break;
     }
 

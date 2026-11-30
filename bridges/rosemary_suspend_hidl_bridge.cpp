@@ -77,6 +77,8 @@ struct WakeLockNode {
 struct BridgeState {
     pthread_mutex_t aidl_mu = PTHREAD_MUTEX_INITIALIZER;
     AIBinder* aidl_suspend = nullptr;
+    AIBinder_Class* suspend_remote_cls = nullptr;
+    AIBinder_Class* wakelock_remote_cls = nullptr;
 
     pthread_mutex_t wl_mu = PTHREAD_MUTEX_INITIALIZER;
     WakeLockNode* wl_head = nullptr;
@@ -85,7 +87,25 @@ struct BridgeState {
     rosemary_hw::HwBinderTransport hw;
 };
 
+void* remoteOnCreate(void* arg) { return arg; }
+void remoteOnDestroy(void*) {}
+binder_status_t remoteOnTransact(AIBinder*, transaction_code_t, const AParcel*, AParcel*) {
+    return STATUS_UNKNOWN_TRANSACTION;
+}
+
+void ensureRemoteClasses(BridgeState* st) {
+    if (!st->suspend_remote_cls) {
+        st->suspend_remote_cls = AIBinder_Class_define(
+            kAidlSuspendDesc, remoteOnCreate, remoteOnDestroy, remoteOnTransact);
+    }
+    if (!st->wakelock_remote_cls) {
+        st->wakelock_remote_cls = AIBinder_Class_define(
+            kAidlWakeLockDesc, remoteOnCreate, remoteOnDestroy, remoteOnTransact);
+    }
+}
+
 AIBinder* getAidlSuspendLocked(BridgeState* st) {
+    ensureRemoteClasses(st);
     if (st->aidl_suspend && AIBinder_isAlive(st->aidl_suspend)) {
         return st->aidl_suspend;
     }
@@ -94,6 +114,9 @@ AIBinder* getAidlSuspendLocked(BridgeState* st) {
         st->aidl_suspend = nullptr;
     }
     AIBinder* b = AServiceManager_waitForService(kAidlSuspendInstance);
+    if (b && st->suspend_remote_cls && !AIBinder_associateClass(b, st->suspend_remote_cls)) {
+        ALOGE("AIBinder_associateClass failed for %s", kAidlSuspendDesc);
+    }
     st->aidl_suspend = b;
     return b;
 }
@@ -121,6 +144,11 @@ AIBinder* callAidlAcquireWakeLock(BridgeState* st, int32_t wl_type, const char* 
             AStatus* status = nullptr;
             if (AParcel_readStatusHeader(out, &status) == STATUS_OK && status && AStatus_isOk(status)) {
                 AParcel_readStrongBinder(out, &result_wl);
+                if (result_wl && st->wakelock_remote_cls && !AIBinder_associateClass(result_wl, st->wakelock_remote_cls)) {
+                    ALOGE("AIBinder_associateClass failed for %s", kAidlWakeLockDesc);
+                    AIBinder_decStrong(result_wl);
+                    result_wl = nullptr;
+                }
             } else if (status) {
                 ALOGW("AIDL acquireWakeLock status=%d msg=%s",
                       AStatus_getStatus(status),
