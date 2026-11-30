@@ -1,0 +1,101 @@
+name: Build Rosemary A17 Hardware Bridges
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'bridges/**'
+      - '.github/workflows/build-rosemary-bridges.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-bridges:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host test & SELinux tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ secilc binutils unzip curl
+
+      - name: Run host wire-protocol unit tests
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror bridges/test_hwbinder_mini.cpp -o /tmp/test_hwbinder_mini
+          /tmp/test_hwbinder_mini
+
+      - name: Validate CIL rules with secilc
+        run: |
+          secilc -m -M true -G -N -c 30 -o /tmp/test_policy.bin bridges/test_sepolicy.cil
+          ls -lh /tmp/test_policy.bin
+
+      - name: Cache & download Android NDK r27c
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: /tmp/android-ndk-r27c
+          key: android-ndk-r27c-linux
+
+      - name: Fetch NDK r27c if cache miss
+        if: steps.ndk.outputs.cache-hit != 'true'
+        run: |
+          cd /tmp
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          unzip -q ndk.zip
+          rm -f ndk.zip
+
+      - name: Compile AArch64 PIE bridge binaries (API 35)
+        run: |
+          set -euo pipefail
+          TC="/tmp/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CXX="$TC/aarch64-linux-android35-clang++"
+          STRIP="$TC/llvm-strip"
+          READELF="$TC/llvm-readelf"
+
+          mkdir -p dist
+          FLAGS="-std=c++20 -O2 -fPIE -pie -fno-exceptions -fno-rtti -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64"
+          LIBS="-lbinder_ndk -llog"
+
+          for src in rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge; do
+            echo "=== Building $src ==="
+            "$CXX" $FLAGS "bridges/${src}.cpp" -o "dist/${src}" $LIBS
+            "$STRIP" --strip-unneeded "dist/${src}"
+
+            "$READELF" -h "dist/${src}" | grep -q "AArch64"
+            "$READELF" -h "dist/${src}" | grep -q "DYN"
+            "$READELF" -l "dist/${src}" | grep -q "/system/bin/linker64"
+
+            needed=$("$READELF" -d "dist/${src}" | grep "(NEEDED)" || true)
+            echo "$needed"
+            while IFS= read -r line; do
+              [ -z "$line" ] && continue
+              lib=$(echo "$line" | sed -n 's/.*\[\(.*\)\].*/\1/p')
+              case "$lib" in
+                libbinder_ndk.so|liblog.so|libc.so|libm.so|libdl.so) ;;
+                *) echo "ERROR: forbidden DT_NEEDED '$lib' in $src"; exit 1 ;;
+              esac
+            done <<< "$needed"
+          done
+
+          (cd dist && sha256sum rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosemary-hos4-bridges-r${{ github.run_number }}
+          path: dist/*
+
+      - name: Publish public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bridges-hos4-r${{ github.run_number }}
+          name: Rosemary HOS4 Bridges r${{ github.run_number }}
+          files: |
+            dist/rosemary_suspend_hidl_bridge
+            dist/rosemary_ir_aidl_bridge
+            dist/rosemary_memtrack_aidl_bridge
+            dist/SHA256SUMS.txt
