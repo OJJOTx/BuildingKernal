@@ -1097,15 +1097,17 @@ def _patch_419_ksun_manual_hooks(kernel_dir: Path) -> None:
         "fs/read_write.c",
         [
             (
-                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
+                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+                "{\n"
+                "\tssize_t ret;\n\n"
+                "\tif (!(file->f_mode & FMODE_READ))",
                 "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
                 "extern bool ksu_init_rc_hook __read_mostly;\n"
                 "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr, size_t *count_ptr, loff_t **pos);\n"
                 "#endif\n"
-                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)",
-            ),
-            (
-                "\tif (!(file->f_mode & FMODE_READ))",
+                "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+                "{\n"
+                "\tssize_t ret;\n\n"
                 "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
                 "\tif (unlikely(ksu_init_rc_hook))\n"
                 "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
@@ -1121,15 +1123,19 @@ def _patch_419_ksun_manual_hooks(kernel_dir: Path) -> None:
         "drivers/input/input.c",
         [
             (
-                "void input_event(struct input_dev *dev,",
+                "void input_event(struct input_dev *dev,\n"
+                "\t\t unsigned int type, unsigned int code, int value)\n"
+                "{\n"
+                "\tunsigned long flags;\n\n"
+                "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
                 "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
                 "extern bool ksu_input_hook __read_mostly;\n"
                 "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n"
                 "#endif\n"
-                "void input_event(struct input_dev *dev,",
-            ),
-            (
-                "\tif (is_event_supported(type, dev->evbit, EV_MAX)) {",
+                "void input_event(struct input_dev *dev,\n"
+                "\t\t unsigned int type, unsigned int code, int value)\n"
+                "{\n"
+                "\tunsigned long flags;\n\n"
                 "#ifdef CONFIG_KSU_MANUAL_HOOK\n"
                 "\tif (unlikely(ksu_input_hook))\n"
                 "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
