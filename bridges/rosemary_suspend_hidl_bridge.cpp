@@ -3,11 +3,11 @@
 // serving legacy VNDK 31 HIDL clients (mtk_hal_audio, mtk_hal_sensors, rild, etc.).
 
 #include <android/binder_ibinder.h>
-#include <android/binder_manager.h>
 #include <android/binder_parcel.h>
-#include <android/binder_process.h>
 #include <android/binder_status.h>
 #include <android/log.h>
+
+#include "binder_ndk_platform.h"
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>

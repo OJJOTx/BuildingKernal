@@ -3,12 +3,11 @@
 // Restores IR Blaster / Mi Remote on Android 17 without modifying services.jar or vendor_a.
 
 #include <android/binder_ibinder.h>
-#include <android/binder_manager.h>
 #include <android/binder_parcel.h>
-#include <android/binder_process.h>
-#include <android/binder_stability.h>
 #include <android/binder_status.h>
 #include <android/log.h>
+
+#include "binder_ndk_platform.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
