@@ -29,7 +29,7 @@ jobs:
 
       - name: Validate CIL rules with secilc
         run: |
-          secilc -m -M true -G -N -c 30 -o /tmp/test_policy.bin bridges/test_sepolicy.cil
+          secilc -m -M true -G -c 30 -o /tmp/test_policy.bin bridges/test_sepolicy.cil
           ls -lh /tmp/test_policy.bin
 
       - name: Cache & download Android NDK r27c

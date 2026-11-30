@@ -7,6 +7,7 @@
 #include <android/binder_parcel.h>
 #include <android/binder_process.h>
 #include <android/binder_stability.h>
+#include <android/binder_status.h>
 #include <android/log.h>
 #include <errno.h>
 #include <pthread.h>

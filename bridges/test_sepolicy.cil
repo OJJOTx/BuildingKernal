@@ -2,10 +2,12 @@
 ;; to verify syntax and neverallow compliance of Rosemary bridge SELinux rules via secilc.
 
 (mls true)
+(handleunknown allow)
 (sensitivity s0)
 (sensitivityorder (s0))
 (category c0)
 (categoryorder (c0))
+(sensitivitycategory s0 (c0))
 (level systemlow (s0))
 (level systemhigh (s0 (c0)))
 (levelrange low_high (systemlow systemhigh))
@@ -24,7 +26,7 @@
 (sidcontext security (u object_r systemlow systemlow))
 (sidcontext unlabeled (u object_r systemlow systemlow))
 
-(class process (fork sigchld sigkill sigstop signull signal ptrace getsched setsched getsession getpgid setpgid getcap setcap share getattr setexec setfscreate noatsecure siginh setrlimit rlimitinh dyntransition setcurrent execmem execstack execheap setkeycreate setsockcreate getrlimit))
+(class process (fork transition sigchld sigkill sigstop signull signal ptrace getsched setsched getsession getpgid setpgid getcap setcap share getattr setexec setfscreate noatsecure siginh setrlimit rlimitinh dyntransition setcurrent execmem execstack execheap setkeycreate setsockcreate getrlimit))
 (class file (ioctl read write create getattr setattr lock relabelfrom relabelto append map unlink link rename execute quotaon mounton audit_access open execmod watch watch_mount watch_sb watch_with_perm watch_reads entrypoint))
 (class fd (use))
 (class binder (impersonate call set_context_mgr transfer receive))

@@ -6,6 +6,7 @@
 #include <android/binder_manager.h>
 #include <android/binder_parcel.h>
 #include <android/binder_process.h>
+#include <android/binder_status.h>
 #include <android/log.h>
 #include <pthread.h>
 #include <stdint.h>
