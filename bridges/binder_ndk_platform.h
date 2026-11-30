@@ -31,10 +31,10 @@ inline void AIBinder_markVintfStability(AIBinder* binder) {
     if (fn) fn(binder);
 }
 
-inline binder_exception_t AServiceManager_addService(AIBinder* binder, const char* instance) {
-    using Fn = binder_exception_t (*)(AIBinder*, const char*);
+inline binder_status_t AServiceManager_addService(AIBinder* binder, const char* instance) {
+    using Fn = binder_status_t (*)(AIBinder*, const char*);
     static Fn fn = rosemary_ndk::resolveSym<Fn>("AServiceManager_addService");
-    return fn ? fn(binder, instance) : EX_UNSUPPORTED_OPERATION;
+    return fn ? fn(binder, instance) : STATUS_UNKNOWN_ERROR;
 }
 
 inline AIBinder* AServiceManager_waitForService(const char* instance) {

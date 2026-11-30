@@ -32,20 +32,27 @@ jobs:
           secilc -m -M true -G -c 30 -o /tmp/test_policy.bin bridges/test_sepolicy.cil
           ls -lh /tmp/test_policy.bin
 
-      - name: Cache & download Android NDK r27c
-        id: ndk
-        uses: actions/cache@v4
+      - name: Restore cached Android NDK r27c
+        id: ndk-restore
+        uses: actions/cache/restore@v4
         with:
           path: /tmp/android-ndk-r27c
-          key: android-ndk-r27c-linux
+          key: android-ndk-r27c-linux-v1
 
       - name: Fetch NDK r27c if cache miss
-        if: steps.ndk.outputs.cache-hit != 'true'
+        if: steps.ndk-restore.outputs.cache-hit != 'true'
         run: |
           cd /tmp
           curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q ndk.zip
           rm -f ndk.zip
+
+      - name: Save Android NDK r27c cache immediately
+        if: steps.ndk-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/android-ndk-r27c
+          key: android-ndk-r27c-linux-v1
 
       - name: Compile AArch64 PIE bridge binaries (API 35)
         run: |
@@ -56,38 +63,50 @@ jobs:
           READELF="$TC/llvm-readelf"
 
           mkdir -p dist
-          FLAGS="-std=c++20 -O2 -fPIE -pie -fno-exceptions -fno-rtti -nostdlib++ -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64"
+          FLAGS="-std=c++20 -O2 -fPIE -pie -fno-exceptions -fno-rtti -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64"
           LIBS="-lbinder_ndk -llog -ldl"
 
-          for src in rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge; do
-            echo "=== Building $src ==="
-            "$CXX" $FLAGS "bridges/${src}.cpp" -o "dist/${src}" $LIBS
-            "$STRIP" --strip-unneeded "dist/${src}"
+          {
+            for src in rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge; do
+              echo "=== Building $src ==="
+              "$CXX" $FLAGS "bridges/${src}.cpp" -o "dist/${src}" $LIBS
+              "$STRIP" --strip-unneeded "dist/${src}"
 
-            "$READELF" -h "dist/${src}" | grep -q "AArch64"
-            "$READELF" -h "dist/${src}" | grep -q "DYN"
-            "$READELF" -l "dist/${src}" | grep -q "/system/bin/linker64"
+              "$READELF" -h "dist/${src}" | grep -q "AArch64"
+              "$READELF" -h "dist/${src}" | grep -q "DYN"
+              "$READELF" -l "dist/${src}" | grep -q "/system/bin/linker64"
 
-            needed=$("$READELF" -d "dist/${src}" | grep "(NEEDED)" || true)
-            echo "$needed"
-            while IFS= read -r line; do
-              [ -z "$line" ] && continue
-              lib=$(echo "$line" | sed -n 's/.*\[\(.*\)\].*/\1/p')
-              case "$lib" in
-                libbinder_ndk.so|liblog.so|libc.so|libm.so|libdl.so) ;;
-                *) echo "ERROR: forbidden DT_NEEDED '$lib' in $src"; exit 1 ;;
-              esac
-            done <<< "$needed"
-          done
+              needed=$("$READELF" -d "dist/${src}" | grep "(NEEDED)" || true)
+              echo "$needed"
+              while IFS= read -r line; do
+                [ -z "$line" ] && continue
+                lib=$(echo "$line" | sed -n 's/.*\[\(.*\)\].*/\1/p')
+                case "$lib" in
+                  libbinder_ndk.so|liblog.so|libc.so|libm.so|libdl.so) ;;
+                  *) echo "ERROR: forbidden DT_NEEDED '$lib' in $src"; exit 1 ;;
+                esac
+              done <<< "$needed"
+            done
 
-          (cd dist && sha256sum rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
+            (cd dist && sha256sum rosemary_suspend_hidl_bridge rosemary_ir_aidl_bridge rosemary_memtrack_aidl_bridge > SHA256SUMS.txt)
+            cat dist/SHA256SUMS.txt
+          } 2>&1 | tee dist/build.log
+
+      - name: Upload failure diagnostic log
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bridges-debug-r${{ github.run_number }}
+          name: Rosemary Bridges Debug Log r${{ github.run_number }}
+          files: |
+            dist/build.log
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rosemary-hos4-bridges-r${{ github.run_number }}
-          path: dist/*
+          path: dist/rosemary_*
+          retention-days: 30
 
       - name: Publish public GitHub Release
         uses: softprops/action-gh-release@v2

@@ -295,9 +295,9 @@ int main() {
     }
     AIBinder_markVintfStability(binder);
 
-    binder_exception_t ex = AServiceManager_addService(binder, kAidlIrInstance);
-    if (ex != EX_NONE) {
-        ALOGE("AServiceManager_addService(%s) failed: %d", kAidlIrInstance, ex);
+    binder_status_t st_add = AServiceManager_addService(binder, kAidlIrInstance);
+    if (st_add != STATUS_OK) {
+        ALOGE("AServiceManager_addService(%s) failed: %d", kAidlIrInstance, st_add);
         AIBinder_decStrong(binder);
         return 1;
     }
