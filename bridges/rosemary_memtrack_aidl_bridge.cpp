@@ -95,11 +95,13 @@ struct RecordArrayCtx {
 };
 
 // AIDL MemtrackRecord field order (verified from android.hardware.memtrack-V1-ndk.so):
-// int32 flags, then int64 sizeInBytes
+// nonNull=1 prefix, then parcelable size, int32 flags, int64 sizeInBytes
 binder_status_t writeRecordElement(AParcel* parcel, const void* arrayData, size_t index) {
     const auto* ctx = static_cast<const RecordArrayCtx*>(arrayData);
+    binder_status_t s = AParcel_writeInt32(parcel, 1); // nonNull flag for AIDL typed array element
+    if (s != STATUS_OK) return s;
     int32_t start_pos = AParcel_getDataPosition(parcel);
-    binder_status_t s = AParcel_writeInt32(parcel, 0);
+    s = AParcel_writeInt32(parcel, 0);
     if (s == STATUS_OK) s = AParcel_writeInt32(parcel, static_cast<int32_t>(ctx->items[index].flags));
     if (s == STATUS_OK) s = AParcel_writeInt64(parcel, static_cast<int64_t>(ctx->items[index].sizeInBytes));
     int32_t end_pos = AParcel_getDataPosition(parcel);

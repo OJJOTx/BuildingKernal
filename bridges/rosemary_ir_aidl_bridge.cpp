@@ -94,8 +94,10 @@ struct FreqArrayCtx {
 
 binder_status_t writeFreqElement(AParcel* parcel, const void* arrayData, size_t index) {
     const auto* ctx = static_cast<const FreqArrayCtx*>(arrayData);
+    binder_status_t s = AParcel_writeInt32(parcel, 1); // nonNull flag for AIDL typed array element
+    if (s != STATUS_OK) return s;
     int32_t start_pos = AParcel_getDataPosition(parcel);
-    binder_status_t s = AParcel_writeInt32(parcel, 0);
+    s = AParcel_writeInt32(parcel, 0);
     if (s == STATUS_OK) s = AParcel_writeInt32(parcel, static_cast<int32_t>(ctx->items[index].min));
     if (s == STATUS_OK) s = AParcel_writeInt32(parcel, static_cast<int32_t>(ctx->items[index].max));
     int32_t end_pos = AParcel_getDataPosition(parcel);
