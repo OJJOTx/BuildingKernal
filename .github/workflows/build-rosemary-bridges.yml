@@ -63,7 +63,7 @@ jobs:
           READELF="$TC/llvm-readelf"
 
           mkdir -p dist
-          FLAGS="-std=c++20 -O2 -fPIE -pie -fno-exceptions -fno-rtti -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64"
+          FLAGS="-std=c++20 -O2 -fPIE -pie -fno-exceptions -fno-rtti -static-libstdc++ -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64"
           LIBS="-lbinder_ndk -llog -ldl"
 
           {
