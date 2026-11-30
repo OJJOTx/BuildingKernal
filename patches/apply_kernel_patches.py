@@ -865,6 +865,89 @@ def _patch_419_disable_fuse_bpf_select(kernel_dir: Path) -> None:
         print(f"[PATCH] 'select FUSE_BPF' already absent in {kcfg}")
 
 
+def _patch_419_ksun_backports(kernel_dir: Path) -> None:
+    """Pre-apply KernelSU-Next 4.19 backports before make compiles fs/ and kernel/
+    so path_umount() is linked and struct seccomp layout stays uniform across all .o files."""
+    ns_c = kernel_dir / "fs/namespace.c"
+    if not ns_c.is_file():
+        raise FileNotFoundError(f"Expected fs/namespace.c missing: {ns_c}")
+    ns_txt = ns_c.read_text(encoding="utf-8")
+    ns_anchor = "static bool is_mnt_ns_file(struct dentry *dentry)"
+    if ns_anchor not in ns_txt:
+        raise RuntimeError(f"Could not locate {ns_anchor!r} in {ns_c}")
+
+    can_umount_code = ""
+    if "static int can_umount(" not in ns_txt:
+        can_umount_code = (
+            "static int can_umount(const struct path *path, int flags)\n"
+            "{\n"
+            "\tstruct mount *mnt = real_mount(path->mnt);\n"
+            "\tif (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!may_mount())\n"
+            "\t\treturn -EPERM;\n"
+            "\tif (path->dentry != path->mnt->mnt_root)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (!check_mnt(mnt))\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (mnt->mnt.mnt_flags & MNT_LOCKED)\n"
+            "\t\treturn -EINVAL;\n"
+            "\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
+            "\t\treturn -EPERM;\n"
+            "\treturn 0;\n"
+            "}\n\n"
+        )
+    path_umount_code = ""
+    if "int path_umount(" not in ns_txt:
+        path_umount_code = (
+            "int path_umount(struct path *path, int flags)\n"
+            "{\n"
+            "\tstruct mount *mnt = real_mount(path->mnt);\n"
+            "\tint ret;\n"
+            "\tret = can_umount(path, flags);\n"
+            "\tif (!ret)\n"
+            "\t\tret = do_umount(mnt, flags);\n"
+            "\tdput(path->dentry);\n"
+            "\tmntput_no_expire(mnt);\n"
+            "\treturn ret;\n"
+            "}\n\n"
+        )
+    if can_umount_code or path_umount_code:
+        ns_c.write_text(
+            ns_txt.replace(ns_anchor, can_umount_code + path_umount_code + ns_anchor, 1),
+            encoding="utf-8",
+        )
+        print(f"[PATCH] Pre-applied can_umount/path_umount in {ns_c}")
+
+    int_h = kernel_dir / "fs/internal.h"
+    if not int_h.is_file():
+        raise FileNotFoundError(f"Expected fs/internal.h missing: {int_h}")
+    int_txt = int_h.read_text(encoding="utf-8")
+    int_anchor = "extern void __init mnt_init(void);\n"
+    if "int path_umount(" not in int_txt:
+        if int_anchor not in int_txt:
+            raise RuntimeError(f"Could not locate {int_anchor!r} in {int_h}")
+        int_h.write_text(
+            int_txt.replace(int_anchor, int_anchor + "int path_umount(struct path *path, int flags);\n", 1),
+            encoding="utf-8",
+        )
+        print(f"[PATCH] Pre-declared path_umount in {int_h}")
+
+    sec_h = kernel_dir / "include/linux/seccomp.h"
+    if not sec_h.is_file():
+        raise FileNotFoundError(f"Expected include/linux/seccomp.h missing: {sec_h}")
+    sec_txt = sec_h.read_text(encoding="utf-8")
+    if "atomic_t filter_count;" not in sec_txt:
+        ti_anchor = "#include <linux/thread_info.h>\n"
+        mode_anchor = "struct seccomp {\n\tint mode;\n"
+        if ti_anchor not in sec_txt or mode_anchor not in sec_txt:
+            raise RuntimeError(f"Could not locate seccomp.h anchors in {sec_h}")
+        sec_txt = sec_txt.replace(ti_anchor, ti_anchor + "#include <linux/atomic.h>\n", 1)
+        sec_txt = sec_txt.replace(mode_anchor, mode_anchor + "\tatomic_t filter_count;\n", 1)
+        sec_h.write_text(sec_txt, encoding="utf-8")
+        print(f"[PATCH] Pre-added seccomp.filter_count in {sec_h}")
+
+
 def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) -> None:
     if track not in VALID_TRACKS:
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
@@ -882,6 +965,8 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
         elif track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
             _patch_419_disable_fuse_bpf_select(kernel_dir)
             _patch_bpfload_uname_spoof(kernel_dir, kver_str="5.10.239-perf")
+            if track == "4.19-r32p1-hos4-ksun":
+                _patch_419_ksun_backports(kernel_dir)
     elif track == "4.14-r25p0" and enable_414_spoof:
         _patch_bpfload_uname_spoof(kernel_dir, kver_str="4.19.325-perf")
 
