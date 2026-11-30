@@ -106,9 +106,18 @@ static void test_strong_binder_token_roundtrip() {
     uint32_t h = 99;
     bool is_h = true;
     assert(rd.readInt32(&status) && status == 0);
-    assert(rd.readBinderHandle(&h, &is_h));
-    // Local binder had BINDER_TYPE_BINDER with non-zero pointer, which readBinderHandle rejects as non-handle
+    // Local binder has BINDER_TYPE_BINDER with non-zero pointer, which client readBinderHandle rejects
+    assert(!rd.readBinderHandle(&h, &is_h));
     assert(!is_h);
+
+    HidlWriter null_reply;
+    assert(null_reply.writeStatusOk());
+    assert(null_reply.writeNullBinder());
+    HidlReader rd_null(null_reply.data(), null_reply.data_size());
+    assert(rd_null.readInt32(&status) && status == 0);
+    is_h = true;
+    assert(rd_null.readBinderHandle(&h, &is_h));
+    assert(!is_h && h == 0);
 }
 
 int main() {
