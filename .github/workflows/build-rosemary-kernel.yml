@@ -180,6 +180,10 @@ jobs:
                   )
                   print("[PATCH] Disabled redundant copy_to_kernel_nofault macro in patch_memory.c")
           PY
+          python3 patches/apply_kernel_patches.py \
+            --kernel-dir kernel-src \
+            --track "${{ env.TRACK }}" \
+            --post-ksun
 
       - name: Configure and compile Image.gz and dtbs
         id: compile

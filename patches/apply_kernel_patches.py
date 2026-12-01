@@ -1147,9 +1147,403 @@ def _patch_419_ksun_manual_hooks(kernel_dir: Path) -> None:
     )
 
 
-def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) -> None:
+def _patch_419_ksun_proc_namespace_hide(kernel_dir: Path) -> None:
+    """Add surgical /proc/<pid>/{mounts,mountinfo,mountstats} filtering for non-root apps & isolated UIDs
+    in fs/proc_namespace.c so KernelSU/metamodule overlays never leak to banking/RASP mount scans."""
+    pns = kernel_dir / "fs/proc_namespace.c"
+    if not pns.is_file():
+        raise FileNotFoundError(f"Expected fs/proc_namespace.c missing: {pns}")
+    txt = pns.read_text(encoding="utf-8")
+    if "ksu_should_hide_mount_line(" in txt:
+        print(f"[PATCH] KSUN proc_namespace mount filter already present in {pns}")
+        return
+
+    replacements = [
+        (
+            "#include <linux/sched/task.h>\n",
+            "#include <linux/sched/task.h>\n"
+            "#include <linux/cred.h>\n"
+            "#include <linux/string.h>\n",
+        ),
+        (
+            "static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)\n",
+            "#ifdef CONFIG_KSU\n"
+            "extern bool ksu_uid_should_umount(uid_t uid);\n\n"
+            "static bool ksu_should_hide_mount_line(const char *line, size_t len)\n"
+            "{\n"
+            "\tuid_t raw_uid = current_uid().val;\n"
+            "\tuid_t appid = raw_uid % 100000;\n\n"
+            "\tif (appid == 0)\n"
+            "\t\treturn false;\n\n"
+            "\tif (!((appid >= 10000 && appid <= 19999 && ksu_uid_should_umount(raw_uid)) ||\n"
+            "\t      (appid >= 90000 && appid <= 99999) ||\n"
+            "\t      appid == 1053))\n"
+            "\t\treturn false;\n\n"
+            "\tif (strnstr(line, \"/data/adb/\", len) ||\n"
+            "\t    strnstr(line, \"meta-overlayfs\", len) ||\n"
+            "\t    strnstr(line, \"meta_overlayfs\", len) ||\n"
+            "\t    strnstr(line, \"rosemary_control\", len) ||\n"
+            "\t    strnstr(line, \"/adb/modules\", len))\n"
+            "\t\treturn true;\n\n"
+            "\tif ((strnstr(line, \" overlay \", len) || strnstr(line, \"fstype overlay\", len)) &&\n"
+            "\t    !strnstr(line, \"mi_ext\", len) &&\n"
+            "\t    !strnstr(line, \"pangu\", len))\n"
+            "\t\treturn true;\n\n"
+            "\treturn false;\n"
+            "}\n"
+            "#endif\n\n"
+            "static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)\n",
+        ),
+        (
+            "static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tstruct super_block *sb = mnt_path.dentry->d_sb;\n"
+            "\tint err;\n",
+            "static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tstruct super_block *sb = mnt_path.dentry->d_sb;\n"
+            "\tint err;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tsize_t start = m->count;\n"
+            "#endif\n",
+        ),
+        (
+            "\tseq_puts(m, \" 0 0\\n\");\n"
+            "out:\n"
+            "\treturn err;\n"
+            "}\n",
+            "\tseq_puts(m, \" 0 0\\n\");\n"
+            "out:\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (!err && start < m->count && !seq_has_overflowed(m) &&\n"
+            "\t    ksu_should_hide_mount_line(m->buf + start, m->count - start)) {\n"
+            "\t\tm->count = start;\n"
+            "\t\treturn SEQ_SKIP;\n"
+            "\t}\n"
+            "#endif\n"
+            "\treturn err;\n"
+            "}\n",
+        ),
+        (
+            "static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct super_block *sb = mnt->mnt_sb;\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tint err;\n",
+            "static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct super_block *sb = mnt->mnt_sb;\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tint err;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tsize_t start = m->count;\n"
+            "#endif\n",
+        ),
+        (
+            "\tseq_putc(m, '\\n');\n"
+            "out:\n"
+            "\treturn err;\n"
+            "}\n\n"
+            "static int show_vfsstat(",
+            "\tseq_putc(m, '\\n');\n"
+            "out:\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (!err && start < m->count && !seq_has_overflowed(m) &&\n"
+            "\t    ksu_should_hide_mount_line(m->buf + start, m->count - start)) {\n"
+            "\t\tm->count = start;\n"
+            "\t\treturn SEQ_SKIP;\n"
+            "\t}\n"
+            "#endif\n"
+            "\treturn err;\n"
+            "}\n\n"
+            "static int show_vfsstat(",
+        ),
+        (
+            "static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tstruct super_block *sb = mnt_path.dentry->d_sb;\n"
+            "\tint err;\n",
+            "static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)\n"
+            "{\n"
+            "\tstruct proc_mounts *p = m->private;\n"
+            "\tstruct mount *r = real_mount(mnt);\n"
+            "\tstruct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };\n"
+            "\tstruct super_block *sb = mnt_path.dentry->d_sb;\n"
+            "\tint err;\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tsize_t start = m->count;\n"
+            "#endif\n",
+        ),
+        (
+            "\tseq_putc(m, '\\n');\n"
+            "out:\n"
+            "\treturn err;\n"
+            "}\n\n"
+            "static int mounts_open_common(",
+            "\tseq_putc(m, '\\n');\n"
+            "out:\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (!err && start < m->count && !seq_has_overflowed(m) &&\n"
+            "\t    ksu_should_hide_mount_line(m->buf + start, m->count - start)) {\n"
+            "\t\tm->count = start;\n"
+            "\t\treturn SEQ_SKIP;\n"
+            "\t}\n"
+            "#endif\n"
+            "\treturn err;\n"
+            "}\n\n"
+            "static int mounts_open_common(",
+        ),
+    ]
+    for target, repl in replacements:
+        cnt = txt.count(target)
+        if cnt != 1:
+            raise RuntimeError(f"Expected 1 occurrence of anchor in {pns}, found {cnt}: {target[:80]!r}")
+        txt = txt.replace(target, repl, 1)
+    pns.write_text(txt, encoding="utf-8")
+    print(f"[PATCH] Added surgical KSUN mountinfo/mounts filter to {pns}")
+
+
+def _patch_419_ksun_selinux_hide_hooks(kernel_dir: Path) -> None:
+    """Hide KSUN/root SELinux types on security.selinux inode_setxattr and all selinux_setprocattr writes
+    so apps probing u:r:ksu:s0 via setxattr/lsetxattr or /proc/self/attr/* see -EINVAL instead of -EACCES."""
+    hooks_c = kernel_dir / "security/selinux/hooks.c"
+    if not hooks_c.is_file():
+        raise FileNotFoundError(f"Expected security/selinux/hooks.c missing: {hooks_c}")
+    txt = hooks_c.read_text(encoding="utf-8")
+    if "ksu_selinux_hide_check_context(" in txt:
+        print(f"[PATCH] KSUN selinux_hide setxattr/setprocattr hooks already present in {hooks_c}")
+        return
+
+    replacements = [
+        (
+            "static int selinux_inode_setxattr(struct dentry *dentry, const char *name,\n"
+            "\t\t\t\t  const void *value, size_t size, int flags)",
+            "#ifdef CONFIG_KSU\n"
+            "extern bool ksu_selinux_hide_check_context(const void *value, size_t size);\n"
+            "#endif\n\n"
+            "static int selinux_inode_setxattr(struct dentry *dentry, const char *name,\n"
+            "\t\t\t\t  const void *value, size_t size, int flags)",
+        ),
+        (
+            "\trc = avc_has_perm(&selinux_state,\n"
+            "\t\t\t  sid, isec->sid, isec->sclass,\n"
+            "\t\t\t  FILE__RELABELFROM, &ad);\n"
+            "\tif (rc)\n"
+            "\t\treturn rc;\n\n"
+            "\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n"
+            "\t\t\t\t     GFP_KERNEL);",
+            "\trc = avc_has_perm(&selinux_state,\n"
+            "\t\t\t  sid, isec->sid, isec->sclass,\n"
+            "\t\t\t  FILE__RELABELFROM, &ad);\n"
+            "\tif (rc)\n"
+            "\t\treturn rc;\n\n"
+            "#ifdef CONFIG_KSU\n"
+            "\tif (ksu_selinux_hide_check_context(value, size))\n"
+            "\t\treturn -EINVAL;\n"
+            "#endif\n\n"
+            "\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n"
+            "\t\t\t\t     GFP_KERNEL);",
+        ),
+        (
+            "\t\terror = security_context_to_sid(&selinux_state, value, size,\n"
+            "\t\t\t\t\t\t&sid, GFP_KERNEL);",
+            "#ifdef CONFIG_KSU\n"
+            "\t\tif (ksu_selinux_hide_check_context(value, size))\n"
+            "\t\t\treturn -EINVAL;\n"
+            "#endif\n"
+            "\t\terror = security_context_to_sid(&selinux_state, value, size,\n"
+            "\t\t\t\t\t\t&sid, GFP_KERNEL);",
+        ),
+    ]
+    for target, repl in replacements:
+        cnt = txt.count(target)
+        if cnt != 1:
+            raise RuntimeError(f"Expected 1 occurrence of anchor in {hooks_c}, found {cnt}: {target[:80]!r}")
+        txt = txt.replace(target, repl, 1)
+    hooks_c.write_text(txt, encoding="utf-8")
+    print(f"[PATCH] Added KSUN selinux_hide setxattr/setprocattr hooks to {hooks_c}")
+
+
+def _patch_ksun_hyperos4_hiding(kernel_dir: Path) -> None:
+    """Patch cloned KernelSU-Next (legacy) sources for HyperOS 4 / Android 17 stealth:
+    1. Expand is_isolated_process() in policy/allowlist.h to cover AppZygote isolated UIDs (90000..98999)
+       in addition to regular isolated UIDs (99000..99999).
+    2. Match HyperOS 4's u:r:zygote_next:s0 inside is_zygote() (selinux/selinux.{h,c})."""
+    ksu_root = kernel_dir / "KernelSU-Next/kernel"
+    if not ksu_root.is_dir():
+        ksu_root = kernel_dir / "drivers/kernelsu"
+    if not ksu_root.is_dir():
+        raise FileNotFoundError(f"Expected KernelSU-Next kernel source dir under {kernel_dir}")
+
+    # 1. policy/allowlist.h — cover AppZygote isolated UIDs 90000..99999
+    al_h = ksu_root / "policy/allowlist.h"
+    al_txt = al_h.read_text(encoding="utf-8")
+    if "FIRST_APP_ZYGOTE_ISOLATED_UID" not in al_txt:
+        t1 = "#define FIRST_ISOLATED_UID 99000\n#define LAST_ISOLATED_UID 99999\n"
+        r1 = (
+            "#define FIRST_APP_ZYGOTE_ISOLATED_UID 90000\n"
+            "#define FIRST_ISOLATED_UID 99000\n"
+            "#define LAST_ISOLATED_UID 99999\n"
+        )
+        t2 = "    return appid >= FIRST_ISOLATED_UID && appid <= LAST_ISOLATED_UID;"
+        r2 = "    return appid >= FIRST_APP_ZYGOTE_ISOLATED_UID && appid <= LAST_ISOLATED_UID;"
+        if al_txt.count(t1) != 1 or al_txt.count(t2) != 1:
+            raise RuntimeError(f"Could not match isolated UID anchors in {al_h}")
+        al_txt = al_txt.replace(t1, r1, 1).replace(t2, r2, 1)
+        al_h.write_text(al_txt, encoding="utf-8")
+        print(f"[PATCH] Expanded is_isolated_process() to 90000..99999 in {al_h}")
+    else:
+        print(f"[PATCH] AppZygote isolated UID range already present in {al_h}")
+
+    # 2. selinux/selinux.h — define ZYGOTE_NEXT_CONTEXT
+    se_h = ksu_root / "selinux/selinux.h"
+    se_h_txt = se_h.read_text(encoding="utf-8")
+    if "ZYGOTE_NEXT_CONTEXT" not in se_h_txt:
+        th = '#define ZYGOTE_CONTEXT "u:r:zygote:s0"\n'
+        rh = '#define ZYGOTE_CONTEXT "u:r:zygote:s0"\n#define ZYGOTE_NEXT_CONTEXT "u:r:zygote_next:s0"\n'
+        if se_h_txt.count(th) != 1:
+            raise RuntimeError(f"Could not match ZYGOTE_CONTEXT in {se_h}")
+        se_h.write_text(se_h_txt.replace(th, rh, 1), encoding="utf-8")
+        print(f"[PATCH] Added ZYGOTE_NEXT_CONTEXT to {se_h}")
+
+    # 3. selinux/selinux.c — cache and match u:r:zygote_next:s0 inside is_zygote()
+    se_c = ksu_root / "selinux/selinux.c"
+    se_c_txt = se_c.read_text(encoding="utf-8")
+    if "cached_zygote_next_sid" not in se_c_txt:
+        c1 = "static u32 cached_zygote_sid __read_mostly = 0;\n"
+        r_c1 = (
+            "static u32 cached_zygote_sid __read_mostly = 0;\n"
+            "static u32 cached_zygote_next_sid __read_mostly = 0;\n"
+        )
+        c2 = (
+            "    err = security_secctx_to_secid(ZYGOTE_CONTEXT, strlen(ZYGOTE_CONTEXT),\n"
+            "                                   &cached_zygote_sid);\n"
+            "    if (err) {\n"
+            "        pr_warn(\"Failed to cache zygote SID: %d\\n\", err);\n"
+            "        cached_zygote_sid = 0;\n"
+            "    } else {\n"
+            "        pr_info(\"Cached zygote SID: %u\\n\", cached_zygote_sid);\n"
+            "    }\n"
+        )
+        r_c2 = c2 + (
+            "\n"
+            "    err = security_secctx_to_secid(ZYGOTE_NEXT_CONTEXT, strlen(ZYGOTE_NEXT_CONTEXT),\n"
+            "                                   &cached_zygote_next_sid);\n"
+            "    if (err) {\n"
+            "        cached_zygote_next_sid = 0;\n"
+            "    } else {\n"
+            "        pr_info(\"Cached zygote_next SID: %u\\n\", cached_zygote_next_sid);\n"
+            "    }\n"
+        )
+        c3 = (
+            "bool is_zygote(const struct cred *cred)\n"
+            "{\n"
+            "    return is_sid_match(cred, cached_zygote_sid, ZYGOTE_CONTEXT);\n"
+            "}\n"
+        )
+        r_c3 = (
+            "bool is_zygote(const struct cred *cred)\n"
+            "{\n"
+            "    return is_sid_match(cred, cached_zygote_sid, ZYGOTE_CONTEXT) ||\n"
+            "           is_sid_match(cred, cached_zygote_next_sid, ZYGOTE_NEXT_CONTEXT);\n"
+            "}\n"
+        )
+        for anchor in (c1, c2, c3):
+            if se_c_txt.count(anchor) != 1:
+                raise RuntimeError(f"Could not match selinux.c anchor in {se_c}: {anchor[:70]!r}")
+        se_c_txt = se_c_txt.replace(c1, r_c1, 1).replace(c2, r_c2, 1).replace(c3, r_c3, 1)
+        se_c.write_text(se_c_txt, encoding="utf-8")
+        print(f"[PATCH] Added u:r:zygote_next:s0 recognition to is_zygote() in {se_c}")
+    else:
+        print(f"[PATCH] zygote_next SID caching already present in {se_c}")
+
+    # 4. feature/selinux_hide.c — export ksu_selinux_hide_check_context() and silence attr/current log spam
+    sh_c = ksu_root / "feature/selinux_hide.c"
+    sh_c_txt = sh_c.read_text(encoding="utf-8")
+    sh_c_orig = sh_c_txt
+    if "bool ksu_selinux_hide_check_context(" not in sh_c_txt:
+        anchor_fn = (
+            "    rcu_read_unlock();\n"
+            "    return false;\n"
+            "}\n\n"
+            "struct ksu_dirty_rule {"
+        )
+        repl_fn = (
+            "    rcu_read_unlock();\n"
+            "    return false;\n"
+            "}\n\n"
+            "bool ksu_selinux_hide_check_context(const void *value, size_t size)\n"
+            "{\n"
+            "    char kbuf[128];\n"
+            "    size_t len;\n\n"
+            "    if (unlikely(!ksu_selinux_hide_enabled))\n"
+            "        return false;\n"
+            "    if (current_uid().val < 10000)\n"
+            "        return false;\n"
+            "    if (!value || !size)\n"
+            "        return false;\n\n"
+            "    len = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n"
+            "    memcpy(kbuf, value, len);\n"
+            "    kbuf[len] = '\\0';\n\n"
+            "    return ksu_should_hide_context(kbuf);\n"
+            "}\n\n"
+            "struct ksu_dirty_rule {"
+        )
+        if sh_c_txt.count(anchor_fn) != 1:
+            raise RuntimeError(f"Could not match ksu_dirty_rule anchor in {sh_c}")
+        sh_c_txt = sh_c_txt.replace(anchor_fn, repl_fn, 1)
+
+    log_spam = '        pr_info_ratelimited("selinux_hide: attr/current blocked: %.40s\\n", kbuf);'
+    if log_spam in sh_c_txt:
+        sh_c_txt = sh_c_txt.replace(log_spam, "        /* silent to avoid dmesg/timing side-channel */", 1)
+
+    if sh_c_txt != sh_c_orig:
+        sh_c.write_text(sh_c_txt, encoding="utf-8")
+        print(f"[PATCH] Updated ksu_selinux_hide_check_context & silenced attr/current log in {sh_c}")
+    else:
+        print(f"[PATCH] selinux_hide.c patches already present in {sh_c}")
+
+    # 5. feature/selinux_hide.h — declare ksu_selinux_hide_check_context()
+    sh_h = ksu_root / "feature/selinux_hide.h"
+    sh_h_txt = sh_h.read_text(encoding="utf-8")
+    if "ksu_selinux_hide_check_context(" not in sh_h_txt:
+        end_anchor = "#endif"
+        cnt = sh_h_txt.count(end_anchor)
+        if cnt != 1:
+            raise RuntimeError(f"Expected 1 '#endif' in {sh_h}, found {cnt}")
+        sh_h.write_text(
+            sh_h_txt.replace(
+                end_anchor,
+                "bool ksu_selinux_hide_check_context(const void *value, size_t size);\n\n#endif",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        print(f"[PATCH] Declared ksu_selinux_hide_check_context in {sh_h}")
+    else:
+        print(f"[PATCH] ksu_selinux_hide_check_context declaration already present in {sh_h}")
+
+
+def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False, post_ksun: bool = False) -> None:
     if track not in VALID_TRACKS:
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
+    if post_ksun:
+        if track == "4.19-r32p1-hos4-ksun":
+            _patch_ksun_hyperos4_hiding(kernel_dir)
+        return
     _clean_version_markers(kernel_dir)
     _patch_adsp_excep_bounds(kernel_dir)
     if track in ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
@@ -1167,6 +1561,8 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False) 
             if track == "4.19-r32p1-hos4-ksun":
                 _patch_419_ksun_backports(kernel_dir)
                 _patch_419_ksun_manual_hooks(kernel_dir)
+                _patch_419_ksun_proc_namespace_hide(kernel_dir)
+                _patch_419_ksun_selinux_hide_hooks(kernel_dir)
     elif track == "4.14-r25p0" and enable_414_spoof:
         _patch_bpfload_uname_spoof(kernel_dir, kver_str="4.19.325-perf")
 
@@ -1180,8 +1576,13 @@ def main() -> int:
         action="store_true",
         help="For 4.14-r25p0 track only: return 4.19.325-perf uname strictly to netbpfload/bpfloader comms",
     )
+    parser.add_argument(
+        "--post-ksun",
+        action="store_true",
+        help="Apply post-clone KernelSU-Next hiding patches (AppZygote 90000..99999 + zygote_next)",
+    )
     args = parser.parse_args()
-    apply_patches(args.kernel_dir, args.track, args.enable_414_bpfload_uname_spoof)
+    apply_patches(args.kernel_dir, args.track, args.enable_414_bpfload_uname_spoof, args.post_ksun)
     return 0
 
 
