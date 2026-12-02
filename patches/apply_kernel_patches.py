@@ -8,7 +8,14 @@ import re
 import sys
 from pathlib import Path
 
-VALID_TRACKS = ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun", "4.14-r25p0")
+VALID_TRACKS = (
+    "4.19-r25p0",
+    "4.19-r32p1",
+    "4.19-r32p1-hos1-ksun",
+    "4.19-r32p1-hos4",
+    "4.19-r32p1-hos4-ksun",
+    "4.14-r25p0",
+)
 
 
 def _clean_version_markers(kernel_dir: Path) -> None:
@@ -1179,7 +1186,10 @@ def _patch_419_ksun_proc_namespace_hide(kernel_dir: Path) -> None:
             "\t      (appid >= 90000 && appid <= 99999) ||\n"
             "\t      appid == 1053))\n"
             "\t\treturn false;\n\n"
-            "\tif (strnstr(line, \"/data/adb/\", len) ||\n"
+            "\tif (strncmp(line, \"KSU \", 4) == 0 ||\n"
+            "\t    strnstr(line, \" - overlay KSU \", len) ||\n"
+            "\t    strnstr(line, \"device KSU \", len) ||\n"
+            "\t    strnstr(line, \"/data/adb/\", len) ||\n"
             "\t    strnstr(line, \"meta-overlayfs\", len) ||\n"
             "\t    strnstr(line, \"meta_overlayfs\", len) ||\n"
             "\t    strnstr(line, \"rosemary_control\", len) ||\n"
@@ -1377,6 +1387,71 @@ def _patch_419_ksun_selinux_hide_hooks(kernel_dir: Path) -> None:
     print(f"[PATCH] Added KSUN selinux_hide setxattr/setprocattr hooks to {hooks_c}")
 
 
+def _patch_419_ksun_statfs_spoof(kernel_dir: Path) -> None:
+    """Spoof OVERLAYFS_SUPER_MAGIC (0x794c7630) -> EXT4_SUPER_MAGIC (0xef53) in vfs_statfs()
+    when the overlay mount device name is 'KSU' and caller is a unmounted/isolated app UID."""
+    st_c = kernel_dir / "fs/statfs.c"
+    if not st_c.is_file():
+        raise FileNotFoundError(f"Expected fs/statfs.c missing: {st_c}")
+    txt = st_c.read_text(encoding="utf-8")
+    if "ksu_uid_should_umount(" in txt:
+        print(f"[PATCH] KSUN statfs spoof already present in {st_c}")
+        return
+
+    replacements = [
+        (
+            '#include "internal.h"\n',
+            '#include "internal.h"\n'
+            "#ifdef CONFIG_KSU\n"
+            "#include <linux/cred.h>\n"
+            "#include <linux/string.h>\n"
+            '#include "mount.h"\n'
+            "extern bool ksu_uid_should_umount(uid_t uid);\n"
+            "#endif\n",
+        ),
+        (
+            "int vfs_statfs(const struct path *path, struct kstatfs *buf)\n"
+            "{\n"
+            "\tint error;\n\n"
+            "\terror = statfs_by_dentry(path->dentry, buf);\n"
+            "\tif (!error)\n"
+            "\t\tbuf->f_flags = calculate_f_flags(path->mnt);\n"
+            "\treturn error;\n"
+            "}\n",
+            "int vfs_statfs(const struct path *path, struct kstatfs *buf)\n"
+            "{\n"
+            "\tint error;\n\n"
+            "\terror = statfs_by_dentry(path->dentry, buf);\n"
+            "\tif (!error) {\n"
+            "\t\tbuf->f_flags = calculate_f_flags(path->mnt);\n"
+            "#ifdef CONFIG_KSU\n"
+            "\t\tif (buf->f_type == 0x794c7630 && path->mnt) {\n"
+            "\t\t\tstruct mount *r = real_mount(path->mnt);\n"
+            "\t\t\tif (r->mnt_devname && strcmp(r->mnt_devname, \"KSU\") == 0) {\n"
+            "\t\t\t\tuid_t raw_uid = current_uid().val;\n"
+            "\t\t\t\tuid_t appid = raw_uid % 100000;\n"
+            "\t\t\t\tif ((appid >= 10000 && appid <= 19999 &&\n"
+            "\t\t\t\t     ksu_uid_should_umount(raw_uid)) ||\n"
+            "\t\t\t\t    (appid >= 90000 && appid <= 99999) ||\n"
+            "\t\t\t\t    appid == 1053)\n"
+            "\t\t\t\t\tbuf->f_type = 0xef53;\n"
+            "\t\t\t}\n"
+            "\t\t}\n"
+            "#endif\n"
+            "\t}\n"
+            "\treturn error;\n"
+            "}\n",
+        ),
+    ]
+    for target, repl in replacements:
+        cnt = txt.count(target)
+        if cnt != 1:
+            raise RuntimeError(f"Expected 1 occurrence of anchor in {st_c}, found {cnt}: {target[:80]!r}")
+        txt = txt.replace(target, repl, 1)
+    st_c.write_text(txt, encoding="utf-8")
+    print(f"[PATCH] Added KSUN vfs_statfs EXT4 magic spoof to {st_c}")
+
+
 def _patch_ksun_hyperos4_hiding(kernel_dir: Path) -> None:
     """Patch cloned KernelSU-Next (legacy) sources for HyperOS 4 / Android 17 stealth:
     1. Expand is_isolated_process() in policy/allowlist.h to cover AppZygote isolated UIDs (90000..98999)
@@ -1541,12 +1616,12 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False, 
     if track not in VALID_TRACKS:
         raise ValueError(f"Unknown track {track!r}; expected one of {VALID_TRACKS}")
     if post_ksun:
-        if track == "4.19-r32p1-hos4-ksun":
+        if track in ("4.19-r32p1-hos4-ksun", "4.19-r32p1-hos1-ksun"):
             _patch_ksun_hyperos4_hiding(kernel_dir)
         return
     _clean_version_markers(kernel_dir)
     _patch_adsp_excep_bounds(kernel_dir)
-    if track in ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
+    if track in ("4.19-r25p0", "4.19-r32p1", "4.19-r32p1-hos1-ksun", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
         _patch_419_ufs_bootdevice_rename(kernel_dir)
         _patch_419_mt6785_dts_rosemary_compat(kernel_dir)
         _patch_419_cameraisp_owe(kernel_dir)
@@ -1555,6 +1630,12 @@ def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False, 
         _patch_419_kallsyms_namebuf_compat(kernel_dir)
         if track == "4.19-r25p0":
             _patch_419_mali_r25p0(kernel_dir)
+        elif track == "4.19-r32p1-hos1-ksun":
+            _patch_419_ksun_backports(kernel_dir)
+            _patch_419_ksun_manual_hooks(kernel_dir)
+            _patch_419_ksun_proc_namespace_hide(kernel_dir)
+            _patch_419_ksun_selinux_hide_hooks(kernel_dir)
+            _patch_419_ksun_statfs_spoof(kernel_dir)
         elif track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
             _patch_419_disable_fuse_bpf_select(kernel_dir)
             _patch_bpfload_uname_spoof(kernel_dir, kver_str="5.10.239-perf")

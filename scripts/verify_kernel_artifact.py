@@ -35,6 +35,13 @@ EXPECTED_TRACK_META = {
         "mali_compat": "arm,mali-valhall",
         "is_419": True,
     },
+    "4.19-r32p1-hos1-ksun": {
+        "kver_prefix": "4.19.",
+        "gpu_version": '"mali valhall r32p1"',
+        "mali_compat": "arm,mali-valhall",
+        "is_419": True,
+        "is_ksun": True,
+    },
     "4.19-r32p1-hos4": {
         "kver_prefix": "4.19.",
         "gpu_version": '"mali valhall r32p1"',
@@ -201,7 +208,7 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
                     f"CONFIG_MICROTRUST_DYNAMIC_CORE={cfg.get('CONFIG_MICROTRUST_DYNAMIC_CORE')!r} "
                     "(expected 'n' for stock TKLMIXM tee1 Soter_20220831 compatibility)"
                 )
-        elif track in ("4.19-r32p1", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
+        elif track in ("4.19-r32p1", "4.19-r32p1-hos1-ksun", "4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun"):
             if cfg.get("CONFIG_MTK_AUDIODSP_LEGACY", "n") != "n":
                 errors.append(
                     f"CONFIG_MTK_AUDIODSP_LEGACY={cfg.get('CONFIG_MTK_AUDIODSP_LEGACY')!r} "
@@ -236,6 +243,8 @@ def verify_artifacts(out_dir: Path, track: str) -> None:
         errors.append("Compiled 4.19 Image missing '/dev/iorap_dev' stub driver (drivers/misc/iorap_dev.c)")
     if track in ("4.19-r32p1-hos4", "4.19-r32p1-hos4-ksun") and b"5.10.239-perf" not in raw_image:
         errors.append(f"Compiled {track} Image missing targeted 5.10.239-perf NetBpfLoad override")
+    if track == "4.19-r32p1-hos1-ksun" and b"5.10.239-perf" in raw_image:
+        errors.append("Compiled 4.19-r32p1-hos1-ksun Image must NOT contain HOS4 5.10.239-perf uname spoof")
     if meta.get("is_ksun"):
         if b"welcome to KernelSU version " not in raw_image:
             errors.append("Compiled KSUN Image missing 'welcome to KernelSU version ' marker")

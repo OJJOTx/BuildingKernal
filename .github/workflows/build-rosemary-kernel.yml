@@ -14,9 +14,10 @@ on:
       track:
         description: "Kernel + Mali GPU track"
         required: true
-        default: "4.19-r32p1-hos4-ksun"
+        default: "4.19-r32p1-hos1-ksun"
         type: choice
         options:
+          - 4.19-r32p1-hos1-ksun
           - 4.19-r32p1-hos4-ksun
           - 4.19-r32p1-hos4
           - 4.19-r32p1
@@ -37,7 +38,7 @@ on:
         type: boolean
 
 env:
-  TRACK: ${{ inputs.track || '4.19-r32p1-hos4-ksun' }}
+  TRACK: ${{ inputs.track || '4.19-r32p1-hos1-ksun' }}
   CLANG_VERSION: ${{ inputs.clang_version || 'r487747c' }}
   ENABLE_414_SPOOF: ${{ inputs.enable_414_bpfload_uname_spoof || 'false' }}
 
@@ -111,6 +112,11 @@ jobs:
               echo "branch=lineage-23.2" >> "$GITHUB_OUTPUT"
               echo "fragment=configs/rosemary_419_r32p1.fragment" >> "$GITHUB_OUTPUT"
               echo "enable_ksun=false" >> "$GITHUB_OUTPUT"
+              ;;
+            4.19-r32p1-hos1-ksun)
+              echo "branch=lineage-23.2" >> "$GITHUB_OUTPUT"
+              echo "fragment=configs/rosemary_419_r32p1_hos1_ksun.fragment" >> "$GITHUB_OUTPUT"
+              echo "enable_ksun=true" >> "$GITHUB_OUTPUT"
               ;;
             4.14-r25p0)
               echo "branch=lineage-22.2" >> "$GITHUB_OUTPUT"
