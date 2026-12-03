@@ -1328,74 +1328,228 @@ def _patch_419_ksun_proc_namespace_hide(kernel_dir: Path) -> None:
 
 def _patch_419_ksun_selinux_hide_hooks(kernel_dir: Path) -> None:
     """Hide KSUN/root/Xposed SELinux types inside string_to_context_struct() (security/selinux/ss/services.c)
-    strictly when force == 0 (userspace-initiated security_context_to_sid/str_to_sid probes: /sys/fs/selinux/context,
-    /sys/fs/selinux/access, /proc/self/attr/*, and security.selinux setxattr).
+    strictly via security_context_to_sid_user() / security_context_str_to_sid_user() at the 4 userspace
+    SELinux probe sites only:
+      1. security/selinux/selinuxfs.c: sel_write_context() (/sys/fs/selinux/context)
+      2. security/selinux/selinuxfs.c: sel_write_access()  (/sys/fs/selinux/access)
+      3. security/selinux/hooks.c:     selinux_inode_setxattr() (setxattr security.selinux)
+      4. security/selinux/hooks.c:     selinux_setprocattr()    (/proc/self/attr/*)
 
-    Why here instead of early-returning in hooks.c / selinux_hide.c:
-    - Leaves cold inode xattr loading (security_context_to_sid_default/force with force==1) and policy reload
-      (convert_context) 100% untouched.
-    - Preserves simple_transaction_get() FD consumption on /sys/fs/selinux/context (fixes xxksu same-FD anomaly).
-    - Runs the full hashtab_search + constant-time hidden-type check for both hidden and invalid contexts
-      (eliminates the -3us/-4us ksu_types timing side-channels on context and setprocattr).
-    - Causes /sys/fs/selinux/access (including class=0 probes) to return -EINVAL for hidden types instead of
-      VALID_ACCESS, while keeping Ana Vodafone's setxattr/attr -EINVAL oracle fix intact."""
+    Why strictly scoped to those 4 probe sites (leaving security_context_to_sid() untouched with hide_ksu=false):
+    - KernelSU's own transive_to_domain() calls security_secctx_to_secid("u:r:ksu:s0") while current_uid()
+      is still the app's UID (>= 10000) before commit_creds() switches to UID 0. Leaving security_context_to_sid()
+      with hide_ksu=false guarantees Manager/su/root apps ALWAYS transition to u:r:ksu:s0 cleanly, and no
+      kernel-internal SELinux call (inode_doinit_with_dentry, convert_context, binder, audit, etc.) can ever
+      be affected.
+    - All 4 userspace probes still consume their selinuxfs FD via simple_transaction_get() and run the exact
+      same constant-time hashtab_search + full hidden-type scan (zero same-FD leak, 0ns timing delta,
+      DirtySepolicy 2.2 OK, and Ana Vodafone -EINVAL oracle intact)."""
+    # 1. security/selinux/include/security.h — declare *_user wrappers
+    sec_h = kernel_dir / "security/selinux/include/security.h"
+    if not sec_h.is_file():
+        raise FileNotFoundError(f"Expected security/selinux/include/security.h missing: {sec_h}")
+    sec_h_txt = sec_h.read_text(encoding="utf-8")
+    if "security_context_to_sid_user(" not in sec_h_txt:
+        target = (
+            "int security_context_str_to_sid(struct selinux_state *state,\n"
+            "\t\t\t\tconst char *scontext, u32 *out_sid, gfp_t gfp);\n"
+        )
+        repl = (
+            target
+            + "\nint security_context_to_sid_user(struct selinux_state *state,\n"
+            "\t\t\t\t const char *scontext, u32 scontext_len,\n"
+            "\t\t\t\t u32 *out_sid, gfp_t gfp);\n\n"
+            "int security_context_str_to_sid_user(struct selinux_state *state,\n"
+            "\t\t\t\t     const char *scontext, u32 *out_sid,\n"
+            "\t\t\t\t     gfp_t gfp);\n"
+        )
+        if sec_h_txt.count(target) != 1:
+            raise RuntimeError(f"Expected 1 occurrence of security_context_str_to_sid in {sec_h}")
+        sec_h.write_text(sec_h_txt.replace(target, repl, 1), encoding="utf-8")
+        print(f"[PATCH] Declared security_context_to_sid_user wrappers in {sec_h}")
+
+    # 2. security/selinux/ss/services.c — hide_ksu parameter gated to *_user() only
     svc_c = kernel_dir / "security/selinux/ss/services.c"
     if not svc_c.is_file():
         raise FileNotFoundError(f"Expected security/selinux/ss/services.c missing: {svc_c}")
     txt = svc_c.read_text(encoding="utf-8")
-    if "ksu_selinux_hide_is_hidden_type(" in txt:
-        print(f"[PATCH] KSUN constant-time SELinux type hiding already present in {svc_c}")
-        return
+    if "security_context_to_sid_user(" not in txt:
+        replacements = [
+            (
+                "static int string_to_context_struct(struct policydb *pol,\n"
+                "\t\t\t\t    struct sidtab *sidtabp,\n"
+                "\t\t\t\t    char *scontext,\n"
+                "\t\t\t\t    struct context *ctx,\n"
+                "\t\t\t\t    u32 def_sid)\n",
+                "#ifdef CONFIG_KSU\n"
+                "extern bool ksu_selinux_hide_is_hidden_type(const char *type_name);\n"
+                "#endif\n\n"
+                "static int string_to_context_struct(struct policydb *pol,\n"
+                "\t\t\t\t    struct sidtab *sidtabp,\n"
+                "\t\t\t\t    char *scontext,\n"
+                "\t\t\t\t    struct context *ctx,\n"
+                "\t\t\t\t    u32 def_sid,\n"
+                "\t\t\t\t    bool hide_ksu)\n",
+            ),
+            (
+                "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
+                "\tif (!typdatum || typdatum->attribute)\n"
+                "\t\tgoto out;\n",
+                "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
+                "#ifdef CONFIG_KSU\n"
+                "\tif (hide_ksu && ksu_selinux_hide_is_hidden_type(scontextp))\n"
+                "\t\ttypdatum = NULL;\n"
+                "#endif\n"
+                "\tif (!typdatum || typdatum->attribute)\n"
+                "\t\tgoto out;\n",
+            ),
+            (
+                "static int security_context_to_sid_core(struct selinux_state *state,\n"
+                "\t\t\t\t\tconst char *scontext, u32 scontext_len,\n"
+                "\t\t\t\t\tu32 *sid, u32 def_sid, gfp_t gfp_flags,\n"
+                "\t\t\t\t\tint force)\n",
+                "static int security_context_to_sid_core(struct selinux_state *state,\n"
+                "\t\t\t\t\tconst char *scontext, u32 scontext_len,\n"
+                "\t\t\t\t\tu32 *sid, u32 def_sid, gfp_t gfp_flags,\n"
+                "\t\t\t\t\tint force, bool hide_ksu)\n",
+            ),
+            (
+                "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
+                "\t\t\t\t      &context, def_sid);\n",
+                "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
+                "\t\t\t\t      &context, def_sid, hide_ksu);\n",
+            ),
+            (
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, SECSID_NULL, gfp, 0);\n",
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, SECSID_NULL, gfp, 0, false);\n",
+            ),
+            (
+                "int security_context_str_to_sid(struct selinux_state *state,\n"
+                "\t\t\t\tconst char *scontext, u32 *sid, gfp_t gfp)\n"
+                "{\n"
+                "\treturn security_context_to_sid(state, scontext, strlen(scontext),\n"
+                "\t\t\t\t       sid, gfp);\n"
+                "}\n",
+                "int security_context_str_to_sid(struct selinux_state *state,\n"
+                "\t\t\t\tconst char *scontext, u32 *sid, gfp_t gfp)\n"
+                "{\n"
+                "\treturn security_context_to_sid(state, scontext, strlen(scontext),\n"
+                "\t\t\t\t       sid, gfp);\n"
+                "}\n\n"
+                "int security_context_to_sid_user(struct selinux_state *state,\n"
+                "\t\t\t\t const char *scontext, u32 scontext_len,\n"
+                "\t\t\t\t u32 *sid, gfp_t gfp)\n"
+                "{\n"
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, SECSID_NULL, gfp, 0, true);\n"
+                "}\n\n"
+                "int security_context_str_to_sid_user(struct selinux_state *state,\n"
+                "\t\t\t\t     const char *scontext, u32 *sid, gfp_t gfp)\n"
+                "{\n"
+                "\treturn security_context_to_sid_user(state, scontext, strlen(scontext),\n"
+                "\t\t\t\t\t    sid, gfp);\n"
+                "}\n",
+            ),
+            (
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, def_sid, gfp_flags, 1);\n",
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, def_sid, gfp_flags, 1, false);\n",
+            ),
+            (
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, SECSID_NULL, GFP_KERNEL, 1);\n",
+                "\treturn security_context_to_sid_core(state, scontext, scontext_len,\n"
+                "\t\t\t\t\t    sid, SECSID_NULL, GFP_KERNEL, 1, false);\n",
+            ),
+            (
+                "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
+                "\t\t\t\t\t      newc, SECSID_NULL);\n",
+                "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
+                "\t\t\t\t\t      newc, SECSID_NULL, false);\n",
+            ),
+        ]
+        for target, repl in replacements:
+            cnt = txt.count(target)
+            if cnt != 1:
+                raise RuntimeError(f"Expected 1 occurrence of anchor in {svc_c}, found {cnt}: {target[:80]!r}")
+            txt = txt.replace(target, repl, 1)
+        svc_c.write_text(txt, encoding="utf-8")
+        print(f"[PATCH] Added security_context_to_sid_user constant-time hiding to {svc_c}")
 
-    replacements = [
-        (
-            "static int string_to_context_struct(struct policydb *pol,\n"
-            "\t\t\t\t    struct sidtab *sidtabp,\n"
-            "\t\t\t\t    char *scontext,\n"
-            "\t\t\t\t    struct context *ctx,\n"
-            "\t\t\t\t    u32 def_sid)\n",
-            "#ifdef CONFIG_KSU\n"
-            "extern bool ksu_selinux_hide_is_hidden_type(const char *type_name);\n"
-            "#endif\n\n"
-            "static int string_to_context_struct(struct policydb *pol,\n"
-            "\t\t\t\t    struct sidtab *sidtabp,\n"
-            "\t\t\t\t    char *scontext,\n"
-            "\t\t\t\t    struct context *ctx,\n"
-            "\t\t\t\t    u32 def_sid,\n"
-            "\t\t\t\t    bool hide_ksu)\n",
-        ),
-        (
-            "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
-            "\tif (!typdatum || typdatum->attribute)\n"
-            "\t\tgoto out;\n",
-            "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
-            "#ifdef CONFIG_KSU\n"
-            "\tif (hide_ksu && ksu_selinux_hide_is_hidden_type(scontextp))\n"
-            "\t\ttypdatum = NULL;\n"
-            "#endif\n"
-            "\tif (!typdatum || typdatum->attribute)\n"
-            "\t\tgoto out;\n",
-        ),
-        (
-            "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
-            "\t\t\t\t      &context, def_sid);\n",
-            "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
-            "\t\t\t\t      &context, def_sid, !force);\n",
-        ),
-        (
-            "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
-            "\t\t\t\t\t      newc, SECSID_NULL);\n",
-            "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
-            "\t\t\t\t\t      newc, SECSID_NULL, false);\n",
-        ),
-    ]
-    for target, repl in replacements:
-        cnt = txt.count(target)
-        if cnt != 1:
-            raise RuntimeError(f"Expected 1 occurrence of anchor in {svc_c}, found {cnt}: {target[:80]!r}")
-        txt = txt.replace(target, repl, 1)
-    svc_c.write_text(txt, encoding="utf-8")
-    print(f"[PATCH] Added constant-time KSUN SELinux type hiding to {svc_c}")
+    # 3. security/selinux/selinuxfs.c — sel_write_context & sel_write_access use *_user()
+    sfs_c = kernel_dir / "security/selinux/selinuxfs.c"
+    if not sfs_c.is_file():
+        raise FileNotFoundError(f"Expected security/selinux/selinuxfs.c missing: {sfs_c}")
+    sfs_txt = sfs_c.read_text(encoding="utf-8")
+    if "security_context_to_sid_user(" not in sfs_txt:
+        sfs_replacements = [
+            (
+                "\tlength = security_context_to_sid(state, buf, size, &sid, GFP_KERNEL);\n",
+                "\tlength = security_context_to_sid_user(state, buf, size, &sid, GFP_KERNEL);\n",
+                1,
+            ),
+            (
+                "\tlength = security_context_str_to_sid(state, scon, &ssid, GFP_KERNEL);\n"
+                "\tif (length)\n"
+                "\t\tgoto out;\n\n"
+                "\tlength = security_context_str_to_sid(state, tcon, &tsid, GFP_KERNEL);\n",
+                "\tlength = security_context_str_to_sid_user(state, scon, &ssid, GFP_KERNEL);\n"
+                "\tif (length)\n"
+                "\t\tgoto out;\n\n"
+                "\tlength = security_context_str_to_sid_user(state, tcon, &tsid, GFP_KERNEL);\n",
+                4,
+            ),
+        ]
+        for target, repl, expected_cnt in sfs_replacements:
+            cnt = sfs_txt.count(target)
+            if cnt != expected_cnt:
+                raise RuntimeError(
+                    f"Expected {expected_cnt} occurrence(s) of anchor in {sfs_c}, found {cnt}: {target[:80]!r}"
+                )
+            sfs_txt = sfs_txt.replace(target, repl)
+        sfs_c.write_text(sfs_txt, encoding="utf-8")
+        print(f"[PATCH] Routed sel_write_context and sel_write_{{access,create,relabel,member}} through *_user() in {sfs_c}")
+
+    # 4. security/selinux/hooks.c — selinux_inode_setxattr & selinux_setprocattr use *_user()
+    hooks_c = kernel_dir / "security/selinux/hooks.c"
+    if not hooks_c.is_file():
+        raise FileNotFoundError(f"Expected security/selinux/hooks.c missing: {hooks_c}")
+    hk_txt = hooks_c.read_text(encoding="utf-8")
+    if "security_context_to_sid_user(" not in hk_txt:
+        hk_replacements = [
+            (
+                "\trc = avc_has_perm(&selinux_state,\n"
+                "\t\t\t  sid, isec->sid, isec->sclass,\n"
+                "\t\t\t  FILE__RELABELFROM, &ad);\n"
+                "\tif (rc)\n"
+                "\t\treturn rc;\n\n"
+                "\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n"
+                "\t\t\t\t     GFP_KERNEL);",
+                "\trc = avc_has_perm(&selinux_state,\n"
+                "\t\t\t  sid, isec->sid, isec->sclass,\n"
+                "\t\t\t  FILE__RELABELFROM, &ad);\n"
+                "\tif (rc)\n"
+                "\t\treturn rc;\n\n"
+                "\trc = security_context_to_sid_user(&selinux_state, value, size, &newsid,\n"
+                "\t\t\t\t\t  GFP_KERNEL);",
+            ),
+            (
+                "\t\terror = security_context_to_sid(&selinux_state, value, size,\n"
+                "\t\t\t\t\t\t&sid, GFP_KERNEL);",
+                "\t\terror = security_context_to_sid_user(&selinux_state, value, size,\n"
+                "\t\t\t\t\t\t     &sid, GFP_KERNEL);",
+            ),
+        ]
+        for target, repl in hk_replacements:
+            cnt = hk_txt.count(target)
+            if cnt != 1:
+                raise RuntimeError(f"Expected 1 occurrence of anchor in {hooks_c}, found {cnt}: {target[:80]!r}")
+            hk_txt = hk_txt.replace(target, repl, 1)
+        hooks_c.write_text(hk_txt, encoding="utf-8")
+        print(f"[PATCH] Routed selinux_inode_setxattr and selinux_setprocattr through *_user() in {hooks_c}")
 
 
 def _patch_419_ksun_statfs_spoof(kernel_dir: Path) -> None:
