@@ -1327,64 +1327,75 @@ def _patch_419_ksun_proc_namespace_hide(kernel_dir: Path) -> None:
 
 
 def _patch_419_ksun_selinux_hide_hooks(kernel_dir: Path) -> None:
-    """Hide KSUN/root SELinux types on security.selinux inode_setxattr and all selinux_setprocattr writes
-    so apps probing u:r:ksu:s0 via setxattr/lsetxattr or /proc/self/attr/* see -EINVAL instead of -EACCES."""
-    hooks_c = kernel_dir / "security/selinux/hooks.c"
-    if not hooks_c.is_file():
-        raise FileNotFoundError(f"Expected security/selinux/hooks.c missing: {hooks_c}")
-    txt = hooks_c.read_text(encoding="utf-8")
-    if "ksu_selinux_hide_check_context(" in txt:
-        print(f"[PATCH] KSUN selinux_hide setxattr/setprocattr hooks already present in {hooks_c}")
+    """Hide KSUN/root/Xposed SELinux types inside string_to_context_struct() (security/selinux/ss/services.c)
+    strictly when force == 0 (userspace-initiated security_context_to_sid/str_to_sid probes: /sys/fs/selinux/context,
+    /sys/fs/selinux/access, /proc/self/attr/*, and security.selinux setxattr).
+
+    Why here instead of early-returning in hooks.c / selinux_hide.c:
+    - Leaves cold inode xattr loading (security_context_to_sid_default/force with force==1) and policy reload
+      (convert_context) 100% untouched.
+    - Preserves simple_transaction_get() FD consumption on /sys/fs/selinux/context (fixes xxksu same-FD anomaly).
+    - Runs the full hashtab_search + constant-time hidden-type check for both hidden and invalid contexts
+      (eliminates the -3us/-4us ksu_types timing side-channels on context and setprocattr).
+    - Causes /sys/fs/selinux/access (including class=0 probes) to return -EINVAL for hidden types instead of
+      VALID_ACCESS, while keeping Ana Vodafone's setxattr/attr -EINVAL oracle fix intact."""
+    svc_c = kernel_dir / "security/selinux/ss/services.c"
+    if not svc_c.is_file():
+        raise FileNotFoundError(f"Expected security/selinux/ss/services.c missing: {svc_c}")
+    txt = svc_c.read_text(encoding="utf-8")
+    if "ksu_selinux_hide_is_hidden_type(" in txt:
+        print(f"[PATCH] KSUN constant-time SELinux type hiding already present in {svc_c}")
         return
 
     replacements = [
         (
-            "static int selinux_inode_setxattr(struct dentry *dentry, const char *name,\n"
-            "\t\t\t\t  const void *value, size_t size, int flags)",
+            "static int string_to_context_struct(struct policydb *pol,\n"
+            "\t\t\t\t    struct sidtab *sidtabp,\n"
+            "\t\t\t\t    char *scontext,\n"
+            "\t\t\t\t    struct context *ctx,\n"
+            "\t\t\t\t    u32 def_sid)\n",
             "#ifdef CONFIG_KSU\n"
-            "extern bool ksu_selinux_hide_check_context(const void *value, size_t size);\n"
+            "extern bool ksu_selinux_hide_is_hidden_type(const char *type_name);\n"
             "#endif\n\n"
-            "static int selinux_inode_setxattr(struct dentry *dentry, const char *name,\n"
-            "\t\t\t\t  const void *value, size_t size, int flags)",
+            "static int string_to_context_struct(struct policydb *pol,\n"
+            "\t\t\t\t    struct sidtab *sidtabp,\n"
+            "\t\t\t\t    char *scontext,\n"
+            "\t\t\t\t    struct context *ctx,\n"
+            "\t\t\t\t    u32 def_sid,\n"
+            "\t\t\t\t    bool hide_ksu)\n",
         ),
         (
-            "\trc = avc_has_perm(&selinux_state,\n"
-            "\t\t\t  sid, isec->sid, isec->sclass,\n"
-            "\t\t\t  FILE__RELABELFROM, &ad);\n"
-            "\tif (rc)\n"
-            "\t\treturn rc;\n\n"
-            "\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n"
-            "\t\t\t\t     GFP_KERNEL);",
-            "\trc = avc_has_perm(&selinux_state,\n"
-            "\t\t\t  sid, isec->sid, isec->sclass,\n"
-            "\t\t\t  FILE__RELABELFROM, &ad);\n"
-            "\tif (rc)\n"
-            "\t\treturn rc;\n\n"
+            "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
+            "\tif (!typdatum || typdatum->attribute)\n"
+            "\t\tgoto out;\n",
+            "\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n"
             "#ifdef CONFIG_KSU\n"
-            "\tif (ksu_selinux_hide_check_context(value, size))\n"
-            "\t\treturn -EINVAL;\n"
-            "#endif\n\n"
-            "\trc = security_context_to_sid(&selinux_state, value, size, &newsid,\n"
-            "\t\t\t\t     GFP_KERNEL);",
-        ),
-        (
-            "\t\terror = security_context_to_sid(&selinux_state, value, size,\n"
-            "\t\t\t\t\t\t&sid, GFP_KERNEL);",
-            "#ifdef CONFIG_KSU\n"
-            "\t\tif (ksu_selinux_hide_check_context(value, size))\n"
-            "\t\t\treturn -EINVAL;\n"
+            "\tif (hide_ksu && ksu_selinux_hide_is_hidden_type(scontextp))\n"
+            "\t\ttypdatum = NULL;\n"
             "#endif\n"
-            "\t\terror = security_context_to_sid(&selinux_state, value, size,\n"
-            "\t\t\t\t\t\t&sid, GFP_KERNEL);",
+            "\tif (!typdatum || typdatum->attribute)\n"
+            "\t\tgoto out;\n",
+        ),
+        (
+            "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
+            "\t\t\t\t      &context, def_sid);\n",
+            "\trc = string_to_context_struct(policydb, sidtab, scontext2,\n"
+            "\t\t\t\t      &context, def_sid, !force);\n",
+        ),
+        (
+            "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
+            "\t\t\t\t\t      newc, SECSID_NULL);\n",
+            "\t\trc = string_to_context_struct(args->newp, NULL, s,\n"
+            "\t\t\t\t\t      newc, SECSID_NULL, false);\n",
         ),
     ]
     for target, repl in replacements:
         cnt = txt.count(target)
         if cnt != 1:
-            raise RuntimeError(f"Expected 1 occurrence of anchor in {hooks_c}, found {cnt}: {target[:80]!r}")
+            raise RuntimeError(f"Expected 1 occurrence of anchor in {svc_c}, found {cnt}: {target[:80]!r}")
         txt = txt.replace(target, repl, 1)
-    hooks_c.write_text(txt, encoding="utf-8")
-    print(f"[PATCH] Added KSUN selinux_hide setxattr/setprocattr hooks to {hooks_c}")
+    svc_c.write_text(txt, encoding="utf-8")
+    print(f"[PATCH] Added constant-time KSUN SELinux type hiding to {svc_c}")
 
 
 def _patch_419_ksun_statfs_spoof(kernel_dir: Path) -> None:
@@ -1545,56 +1556,207 @@ def _patch_ksun_hyperos4_hiding(kernel_dir: Path) -> None:
     else:
         print(f"[PATCH] zygote_next SID caching already present in {se_c}")
 
-    # 4. feature/selinux_hide.c — export ksu_selinux_hide_check_context() and silence attr/current log spam
+    # 4. feature/selinux_hide.c — constant-time hidden-type lookup for services.c,
+    #    add xposed_file/zygisk_file/yukizygisk_file/adbroot, mask system_server execmem
+    #    & kernel->adb_data_file in /sys/fs/selinux/access, and remove early-return hooks
+    #    on /sys/fs/selinux/context and /proc/self/attr/current (fixes same-FD & timing leaks).
     sh_c = ksu_root / "feature/selinux_hide.c"
     sh_c_txt = sh_c.read_text(encoding="utf-8")
     sh_c_orig = sh_c_txt
-    if "bool ksu_selinux_hide_check_context(" not in sh_c_txt:
-        anchor_fn = (
-            "    rcu_read_unlock();\n"
-            "    return false;\n"
-            "}\n\n"
-            "struct ksu_dirty_rule {"
-        )
-        repl_fn = (
-            "    rcu_read_unlock();\n"
-            "    return false;\n"
-            "}\n\n"
-            "bool ksu_selinux_hide_check_context(const void *value, size_t size)\n"
-            "{\n"
-            "    char kbuf[128];\n"
-            "    size_t len;\n\n"
-            "    if (unlikely(!ksu_selinux_hide_enabled))\n"
-            "        return false;\n"
-            "    if (current_uid().val < 10000)\n"
-            "        return false;\n"
-            "    if (!value || !size)\n"
-            "        return false;\n\n"
-            "    len = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n"
-            "    memcpy(kbuf, value, len);\n"
-            "    kbuf[len] = '\\0';\n\n"
-            "    return ksu_should_hide_context(kbuf);\n"
-            "}\n\n"
-            "struct ksu_dirty_rule {"
-        )
-        if sh_c_txt.count(anchor_fn) != 1:
-            raise RuntimeError(f"Could not match ksu_dirty_rule anchor in {sh_c}")
-        sh_c_txt = sh_c_txt.replace(anchor_fn, repl_fn, 1)
-
-    log_spam = '        pr_info_ratelimited("selinux_hide: attr/current blocked: %.40s\\n", kbuf);'
-    if log_spam in sh_c_txt:
-        sh_c_txt = sh_c_txt.replace(log_spam, "        /* silent to avoid dmesg/timing side-channel */", 1)
+    if "bool ksu_selinux_hide_is_hidden_type(" not in sh_c_txt:
+        sh_replacements = [
+            (
+                "#include <linux/kthread.h>\n",
+                "#include <linux/kthread.h>\n#include <linux/preempt.h>\n",
+            ),
+            (
+                "    rcu_read_unlock();\n"
+                "    return false;\n"
+                "}\n\n"
+                "struct ksu_dirty_rule {",
+                "    rcu_read_unlock();\n"
+                "    return false;\n"
+                "}\n\n"
+                "bool ksu_selinux_hide_is_hidden_type(const char *type_name)\n"
+                "{\n"
+                "    struct ksu_hide_buf *buf;\n"
+                "    size_t off, tlen;\n"
+                "    bool matched = false;\n\n"
+                "    if (unlikely(!ksu_selinux_hide_enabled))\n"
+                "        return false;\n"
+                "    if (!in_task() || current_uid().val < 10000)\n"
+                "        return false;\n"
+                "    if (!type_name || !*type_name)\n"
+                "        return false;\n\n"
+                "    tlen = strlen(type_name);\n"
+                "    rcu_read_lock();\n"
+                "    buf = rcu_dereference(ksu_hide_type_list);\n"
+                "    if (buf) {\n"
+                "        size_t len = buf->len;\n"
+                "        off = 0;\n"
+                "        while (off < len) {\n"
+                "            const char *entry = buf->data + off;\n"
+                "            size_t elen = strlen(entry);\n\n"
+                "            if (elen >= 2 && (elen - 2) == tlen &&\n"
+                "                memcmp(entry + 1, type_name, tlen) == 0)\n"
+                "                matched = true;\n"
+                "            off += elen + 1;\n"
+                "        }\n"
+                "    }\n"
+                "    rcu_read_unlock();\n"
+                "    return matched;\n"
+                "}\n\n"
+                "struct ksu_dirty_rule {",
+            ),
+            (
+                '    { "u:r:system_server:s0", "u:r:droidspacesd:s0"         },\n'
+                "};",
+                '    { "u:r:system_server:s0", "u:r:droidspacesd:s0"         },\n'
+                '    { "u:r:kernel:s0",        "u:object_r:adb_data_file:s0" },\n'
+                "};",
+            ),
+            (
+                "static void ksu_fix_access_response(void *private_data, bool deny)\n"
+                "{\n"
+                "    struct simple_transaction_argresp *ar = private_data;\n"
+                "    unsigned int allowed, ff, auditallow, auditdeny, flags, seqno;\n"
+                "    char buf[64];\n"
+                "    int len;\n\n"
+                "    if (!ar)\n"
+                "        return;\n\n"
+                '    if (sscanf(ar->data, "%x %x %x %x %u %x",\n'
+                "               &allowed, &ff, &auditallow, &auditdeny, &seqno, &flags) != 6)\n"
+                "        return;\n\n"
+                "    if (deny) {\n"
+                "        allowed    = 0;\n"
+                "        auditallow = 0;\n"
+                "        auditdeny  = 0xffffffff;\n"
+                "        flags      = 0;\n"
+                "    }",
+                "static void ksu_fix_access_response(void *private_data, bool deny, u32 deny_mask)\n"
+                "{\n"
+                "    struct simple_transaction_argresp *ar = private_data;\n"
+                "    unsigned int allowed, ff, auditallow, auditdeny, flags, seqno;\n"
+                "    char buf[64];\n"
+                "    int len;\n\n"
+                "    if (!ar)\n"
+                "        return;\n\n"
+                '    if (sscanf(ar->data, "%x %x %x %x %u %x",\n'
+                "               &allowed, &ff, &auditallow, &auditdeny, &seqno, &flags) != 6)\n"
+                "        return;\n\n"
+                "    if (deny) {\n"
+                "        allowed    = 0;\n"
+                "        auditallow = 0;\n"
+                "        auditdeny  = 0xffffffff;\n"
+                "        flags      = 0;\n"
+                "    } else if (deny_mask) {\n"
+                "        allowed &= ~deny_mask;\n"
+                "    }",
+            ),
+            (
+                "    ino = file_inode(file)->i_ino;\n"
+                "    if (ino != KSU_SEL_CONTEXT_INO && ino != KSU_SEL_ACCESS_INO)\n"
+                "        goto passthrough;\n\n"
+                "    len = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n"
+                "    if (copy_from_user(kbuf, ubuf, len))\n"
+                "        goto passthrough;\n"
+                "    kbuf[len] = 0;\n\n"
+                "    if (ino == KSU_SEL_CONTEXT_INO) {\n"
+                "        if (ksu_should_hide_context(kbuf)) {\n"
+                '            pr_info_ratelimited("selinux_hide: blocked context: %.40s\\n", kbuf);\n'
+                "            return -EINVAL;\n"
+                "        }\n"
+                "        goto passthrough;\n"
+                "    }\n\n"
+                "    ret = orig_sel_write(file, ubuf, size, pos);\n"
+                "    if (ret <= 0)\n"
+                "        return ret;\n\n"
+                "    {\n"
+                "        bool deny = false;\n"
+                "        char scon[128], tcon[128];\n"
+                "        unsigned int tclass_num;\n\n"
+                "        if (ksu_should_hide_context(kbuf))\n"
+                "            deny = true;\n\n"
+                '        if (sscanf(kbuf, "%127s %127s %u", scon, tcon, &tclass_num) == 3 &&\n'
+                "            ksu_is_dirty_access_query(scon, tcon))\n"
+                "            deny = true;\n\n"
+                "        ksu_fix_access_response(file->private_data, deny);\n"
+                "    }",
+                "    ino = file_inode(file)->i_ino;\n"
+                "    if (ino != KSU_SEL_ACCESS_INO)\n"
+                "        goto passthrough;\n\n"
+                "    len = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n"
+                "    if (copy_from_user(kbuf, ubuf, len))\n"
+                "        goto passthrough;\n"
+                "    kbuf[len] = 0;\n\n"
+                "    ret = orig_sel_write(file, ubuf, size, pos);\n"
+                "    if (ret <= 0)\n"
+                "        return ret;\n\n"
+                "    {\n"
+                "        bool deny = false;\n"
+                "        u32 deny_mask = 0;\n"
+                "        char scon[128], tcon[128];\n"
+                "        unsigned int tclass_num;\n\n"
+                '        if (sscanf(kbuf, "%127s %127s %u", scon, tcon, &tclass_num) == 3) {\n'
+                "            if (ksu_is_dirty_access_query(scon, tcon))\n"
+                "                deny = true;\n"
+                '            /* Mask PROCESS__EXECMEM (perm 26 -> bit 25) for system_server self-queries */\n'
+                '            if (tclass_num == 2 &&\n'
+                '                !strcmp(scon, "u:r:system_server:s0") &&\n'
+                '                !strcmp(tcon, "u:r:system_server:s0"))\n'
+                "                deny_mask |= (1U << 25);\n"
+                "        }\n\n"
+                "        ksu_fix_access_response(file->private_data, deny, deny_mask);\n"
+                "    }",
+            ),
+            (
+                "static void ksu_hook_proc_attr_write(void)\n"
+                "{\n"
+                "    struct file_operations *fops;\n"
+                "    int ret;\n\n"
+                "    if (orig_proc_pid_attr_write)\n"
+                "        return;\n\n"
+                '    fops = ksu_resolve_fops("/proc/self/attr/current");\n'
+                "    if (!fops || !fops->write)\n"
+                "        return;\n\n"
+                "    g_proc_attr_fops = fops;\n"
+                "    orig_proc_pid_attr_write = fops->write;\n"
+                "    ret = ksu_patch_fops_slot((void **)&fops->write, ksu_proc_pid_attr_write);\n"
+                "    if (ret)\n"
+                '        pr_warn("selinux_hide: proc_attr hook failed: %d\\n", ret);\n'
+                "}",
+                "static void ksu_hook_proc_attr_write(void)\n"
+                "{\n"
+                "    /* Handled in constant-time inside string_to_context_struct() */\n"
+                "    (void)ksu_proc_pid_attr_write;\n"
+                "    (void)ksu_should_hide_context;\n"
+                "}",
+            ),
+            (
+                '    ksu_selinux_hide_add_type("xposed_data");\n',
+                '    ksu_selinux_hide_add_type("xposed_data");\n'
+                '    ksu_selinux_hide_add_type("xposed_file");\n'
+                '    ksu_selinux_hide_add_type("zygisk_file");\n'
+                '    ksu_selinux_hide_add_type("yukizygisk_file");\n'
+                '    ksu_selinux_hide_add_type("adbroot");\n',
+            ),
+        ]
+        for target, repl in sh_replacements:
+            cnt = sh_c_txt.count(target)
+            if cnt != 1:
+                raise RuntimeError(f"Expected 1 occurrence of anchor in {sh_c}, found {cnt}: {target[:80]!r}")
+            sh_c_txt = sh_c_txt.replace(target, repl, 1)
 
     if sh_c_txt != sh_c_orig:
         sh_c.write_text(sh_c_txt, encoding="utf-8")
-        print(f"[PATCH] Updated ksu_selinux_hide_check_context & silenced attr/current log in {sh_c}")
+        print(f"[PATCH] Updated selinux_hide.c for constant-time type hiding, xposed_file, and execmem masking in {sh_c}")
     else:
         print(f"[PATCH] selinux_hide.c patches already present in {sh_c}")
 
-    # 5. feature/selinux_hide.h — declare ksu_selinux_hide_check_context()
+    # 5. feature/selinux_hide.h — declare ksu_selinux_hide_is_hidden_type()
     sh_h = ksu_root / "feature/selinux_hide.h"
     sh_h_txt = sh_h.read_text(encoding="utf-8")
-    if "ksu_selinux_hide_check_context(" not in sh_h_txt:
+    if "ksu_selinux_hide_is_hidden_type(" not in sh_h_txt:
         end_anchor = "#endif"
         cnt = sh_h_txt.count(end_anchor)
         if cnt != 1:
@@ -1602,14 +1764,14 @@ def _patch_ksun_hyperos4_hiding(kernel_dir: Path) -> None:
         sh_h.write_text(
             sh_h_txt.replace(
                 end_anchor,
-                "bool ksu_selinux_hide_check_context(const void *value, size_t size);\n\n#endif",
+                "bool ksu_selinux_hide_is_hidden_type(const char *type_name);\n\n#endif",
                 1,
             ),
             encoding="utf-8",
         )
-        print(f"[PATCH] Declared ksu_selinux_hide_check_context in {sh_h}")
+        print(f"[PATCH] Declared ksu_selinux_hide_is_hidden_type in {sh_h}")
     else:
-        print(f"[PATCH] ksu_selinux_hide_check_context declaration already present in {sh_h}")
+        print(f"[PATCH] ksu_selinux_hide_is_hidden_type declaration already present in {sh_h}")
 
 
 def apply_patches(kernel_dir: Path, track: str, enable_414_spoof: bool = False, post_ksun: bool = False) -> None:
