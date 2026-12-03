@@ -1613,6 +1613,7 @@ def _patch_ksun_hyperos4_hiding(kernel_dir: Path) -> None:
                 "};",
                 '    { "u:r:system_server:s0", "u:r:droidspacesd:s0"         },\n'
                 '    { "u:r:kernel:s0",        "u:object_r:adb_data_file:s0" },\n'
+                '    { "u:r:dex2oat:s0",       "u:object_r:dex2oat_exec:s0"  },\n'
                 "};",
             ),
             (
